@@ -178,9 +178,14 @@ func autoApproveSweep(ctx context.Context) {
 		// work signals stay human-gated in every mode: corrections and
 		// knowledge gaps are work queues, and stale/refresh rebuilds
 		// wholesale replace a published page's body — a mass auto-rebuild
-		// once overwrote 28 published articles with thin claims lists
+		// once overwrote 28 published articles with thin claims lists.
+		// entity_enrich is the same shape: healing a bare entity shell
+		// usually needs a human-written description (the auto path only
+		// adopts a same-name twin's description, which rarely exists), so
+		// auto-applying it every tick re-fails and spams WARNs.
 		if p.Type == core.WikiGovernanceCorrection || p.Type == core.WikiGovernanceKnowledgeGap ||
-			p.Type == core.WikiGovernanceStale || p.Type == core.WikiGovernanceArticleRefresh {
+			p.Type == core.WikiGovernanceStale || p.Type == core.WikiGovernanceArticleRefresh ||
+			p.Type == core.WikiGovernanceEntityEnrich {
 			skipped++
 			skipGated++
 			continue
