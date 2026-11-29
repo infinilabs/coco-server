@@ -85,6 +85,15 @@ func compileAgentSweep(ctx context.Context) {
 		return
 	}
 	for i := range kbs {
+		// Skip KBs with no topic pages: the agent evaluates and revises
+		// existing pages, so an empty KB is a no-op every tick — probing
+		// it still burns an LLM round (observed: one KB logged ~190 empty
+		// no_action iterations over four days).
+		pcx := orm.NewContextWithParent(octx)
+		pcx.DirectReadAccess()
+		if pages := findTopicPages(pcx, kbs[i].ID, 1); len(pages) == 0 {
+			continue
+		}
 		start := time.Now()
 		report, err := runCompileAgent(octx, kbs[i].ID, compileAgentMaxItersPerRun)
 		if err != nil {
