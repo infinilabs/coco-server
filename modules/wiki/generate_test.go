@@ -75,6 +75,37 @@ func TestCitationRefs(t *testing.T) {
 	}
 }
 
+func TestRenderSourceClaims(t *testing.T) {
+	docs := []core.Document{
+		{Title: "Alpha", Summary: "first"},
+		{Title: "Beta", Summary: "second"},
+		{Title: "Gamma", Summary: "third"},
+		{Title: "Delta", Summary: "fourth"},
+	}
+	docs[0].ID = "doc-1"
+	docs[1].ID = "doc-2"
+	docs[2].ID = "doc-3"
+	docs[3].ID = "doc-4"
+	// citedNums are absolute document indexes (not 1..N) and may have gaps:
+	// inline [2] and [4] must keep those numbers in the claim list, and the
+	// list must reference docs[1] and docs[3] respectively.
+	out := renderSourceClaims([]int{4, 2}, docs)
+	require.Contains(t, out, "## 来源主张")
+	require.Contains(t, out, "2. Beta")
+	require.Contains(t, out, "4. Delta")
+	// index-aligned: number 2 maps to docs[1]=Beta, never to docs[2]=Gamma
+	assert.NotContains(t, out, "2. Gamma")
+	assert.NotContains(t, out, "1. ")
+	assert.NotContains(t, out, "3. ")
+	// the [源] link anchors to the doc preview with the doc id
+	require.Contains(t, out, "#/preview/document/doc-2")
+	require.Contains(t, out, "#/preview/document/doc-4")
+
+	// out-of-range numbers are dropped, empty input yields nothing
+	assert.Equal(t, "", renderSourceClaims(nil, docs))
+	assert.Equal(t, "", renderSourceClaims([]int{0, 99}, docs))
+}
+
 func TestMatchArticlesToChangedDocs(t *testing.T) {
 	articles := []core.WikiArticle{
 		{Status: core.WikiArticlePublished, Sources: []core.WikiSourceReference{{DocID: "doc-1"}}},

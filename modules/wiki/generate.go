@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"runtime/debug"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -565,13 +567,70 @@ func draftPage(ctx context.Context, llm llms.Model, candidate pageCandidate, doc
 		return nil, fmt.Errorf("page %q produced no cited content", candidate.Title)
 	}
 
-	page.content = strings.Join(sections, "\n\n")
+	// cited doc numbers sort ascending so the sources array and the trailing
+	// claim list follow a stable, index-aligned order — a Go map iteration
+	// otherwise scrambles the sources array against the inline [n] markers.
+	citedNums := make([]int, 0, len(cited))
 	for n := range cited {
+		citedNums = append(citedNums, n)
+	}
+	sort.Ints(citedNums)
+	for _, n := range citedNums {
 		page.sources = append(page.sources, sourceReferenceFor(&docs[n-1]))
 	}
 	page.citedDocs = len(cited)
 	page.confidence = confidenceFor(citations, len(cited), len(candidate.DocRefs))
+
+	// single-page mode cites the absolute document index inline ([n] is the
+	// "document index in the material below" the drafting prompt spells out),
+	// so the trailing 来源主张 list must reuse those same numbers for the
+	// reader's [n] → claim lookup to resolve. Without it the inline markers
+	// render as dead chips with no hover. Claim text is the document title,
+	// the excerpt feeds the hover chip and the [源] link opens the document.
+	page.content = strings.Join(sections, "\n\n") + renderSourceClaims(citedNums, docs)
 	return page, nil
+}
+
+// renderSourceClaims builds the trailing 来源主张 list for single-page mode.
+// Unlike the topic compiler (whose [n] markers count reduced statements
+// 1..N), single-page prose cites the absolute document index from the
+// material list, so the claim numbers here must equal those document
+// indexes for the reader's hover lookup to resolve. Claim text is the
+// document title; the excerpt feeds the hover chip and the [源] link opens
+// the document preview.
+func renderSourceClaims(citedNums []int, docs []core.Document) string {
+	var sb strings.Builder
+	wrote := 0
+	for _, n := range citedNums {
+		if n < 1 || n > len(docs) {
+			continue
+		}
+		if wrote == 0 {
+			sb.WriteString("\n\n## 来源主张\n\n")
+		}
+		ref := sourceReferenceFor(&docs[n-1])
+		excerpt := collapseInline(strings.TrimSpace(ref.Excerpt))
+		if r := []rune(excerpt); len(r) > 120 {
+			excerpt = string(r[:120]) + "…"
+		}
+		title := ref.Title
+		if title == "" {
+			title = ref.SourceName
+		}
+		if title == "" {
+			title = "来源文档"
+		}
+		fmt.Fprintf(&sb, "%d. %s", n, title)
+		if ref.DocID != "" {
+			fmt.Fprintf(&sb, " [源](#/preview/document/%s?q=%s \"%s\")", ref.DocID, url.QueryEscape(shortPhrase(excerpt)), excerpt)
+		}
+		sb.WriteString("\n")
+		wrote++
+	}
+	if wrote == 0 {
+		return ""
+	}
+	return sb.String()
 }
 
 // draftChapter generates one chapter body with mandatory [n] citations.
