@@ -33,6 +33,34 @@ func init() {
 	security.GetOrInitPermissionKey(readPermission)
 	security.GetOrInitPermissionKey(updatePermission)
 
+	// Register the framework instance-ops permissions whose routes coco actually
+	// serves (queue/config/stats/task/elasticsearch/pipeline/debug/files). The
+	// framework's canonical registration lives in the reverseclient module,
+	// which coco does not load, so these were enforced by RequirePermission but
+	// never surfaced in the permission list / role editor. Keystore, sqlite
+	// backup, logs, setting and easysearch:cluster are deliberately omitted —
+	// those modules are not loaded here, so their routes 404.
+	security.GetOrInitPermissionKeys(
+		security.PermissionSystemStatsRead,
+		security.PermissionSystemQueueRead,
+		security.PermissionSystemQueueUpdate,
+		security.PermissionSystemQueueDelete,
+		security.PermissionSystemConfigRead,
+		security.PermissionSystemConfigUpdate,
+		security.PermissionSystemConfigDelete,
+		security.PermissionSystemPipelineRead,
+		security.PermissionSystemPipelineCreate,
+		security.PermissionSystemPipelineUpdate,
+		security.PermissionSystemPipelineDelete,
+		security.PermissionSystemTaskRead,
+		security.PermissionSystemTaskUpdate,
+		security.PermissionSystemTaskDelete,
+		security.PermissionSystemFilesRead,
+		security.PermissionSystemFilesDelete,
+		security.PermissionSystemElasticsearchRead,
+		security.PermissionSystemDebugRead,
+	)
+
 	handler := APIHandler{}
 	api.HandleUIMethod(api.GET, "/provider/_info", handler.providerInfo, api.AllowPublicAccess())
 	api.HandleUIMethod(api.POST, "/setup/_initialize", handler.setupInitialize, api.AllowPublicAccess())
