@@ -328,8 +328,11 @@ type WikiArticle struct {
 	KeyEntities []string          `json:"key_entities,omitempty" elastic_mapping:"key_entities:{type:keyword}"`
 	Maturity    *WikiPageMaturity `json:"maturity,omitempty" elastic_mapping:"maturity:{type:object,enabled:false}"`
 	// advisory findings recomputed on every save (dead links, thin body,
-	// missing citations) — lint informs, it never blocks
-	Lint []WikiLintWarning `json:"lint,omitempty" elastic_mapping:"lint:{type:object,enabled:false}"`
+	// missing citations) — lint informs, it never blocks. No omitempty:
+	// the ES partial-update path (doc-as-upsert) drops omitted fields, so an
+	// empty lint would never clear a previously-persisted warning (a page
+	// whose dead links healed kept showing stale dead_link forever).
+	Lint []WikiLintWarning `json:"lint" elastic_mapping:"lint:{type:object,enabled:false}"`
 	// usage telemetry maintained by the impact flush task, not by writers
 	Impact *WikiImpact `json:"impact,omitempty" elastic_mapping:"impact:{type:object,enabled:false}"`
 	// structured pattern payload of a page_type=pattern page (LLM-wiki P1):

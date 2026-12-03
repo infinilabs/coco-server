@@ -194,7 +194,7 @@ var projectionConfigFn = common.AppConfig
 // ontology schema; zero keeps the projection gate permissive (the
 // wiki_article route keeps enforcing its own gate as today).
 func projectionConceptMinSources() int {
-	doc := loadOntologySchema(context.Background(), "")
+	doc := loadOntologySchema(context.Background(), ontologyTenantScope)
 	if doc == nil || doc.Rules == nil {
 		return 0
 	}

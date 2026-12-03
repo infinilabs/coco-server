@@ -52,6 +52,13 @@ const (
 	compileMaxDocs         = 200
 	compileProposalType    = core.WikiGovernanceKnowledgeCompile
 	compileFenceRe         = "(?s)```[a-zA-Z]*\\n?(.*?)```"
+	// topicLLMMapTTL bounds one MAP batch's LLM round-trip (all retries).
+	// A host that sleeps mid-stream (lid-close / network drop) freezes the
+	// streaming HTTP connection for good — without a deadline the compile
+	// queue blocks forever until a manual restart. Mirrors topicLLMFillTTL;
+	// a timed-out batch is marked failed and replays from the fingerprint
+	// cache on the next compile.
+	topicLLMMapTTL = 600 * time.Second
 )
 
 /* ---------------- extract types (MAP output) ---------------- */
@@ -118,7 +125,10 @@ func compileCachePut(fp string, extracts []CompileExtract) {
 const mapExtractPrompt = `You extract knowledge from document chunks for a wiki compiler.
 Return ONLY a JSON array of extracts, each:
 {"kind": "entity" | "concept", "name": "<canonical name>", "aliases": ["<alt names>"], "statement": "<one-sentence factual claim this source makes>"}
-Rules: entities are named things (products, services, people, orgs); concepts are abstract topics.
+Rules:
+- entities are named things (products, services, people, orgs); concepts are abstract topics.
+- Skip (never emit as entity/concept): file names (e.g. "neurips19-diskann.pdf"), datasource/connector instance names (e.g. "My Hugo Site"), document/page titles & section headings (a "Title: X" line names the page itself, not a knowledge entity), API endpoints/paths, LLM/model names, CLI tools & runtime dependencies, docker image names, config keys/values, generic nouns.
+- Prefer fewer high-precision extracts over many noisy ones.
 Statements must be factual and attributable to THIS chunk. Max 8 per batch. No explanations, just the JSON array.`
 
 // compileMAPFn is swappable in tests.
@@ -134,6 +144,14 @@ func compileMAP(ctx context.Context, model *core.ModelId, batchText string) ([]C
 		langchain.SystemTextParts(mapExtractPrompt),
 		llms.TextParts(llms.ChatMessageTypeHuman, batchText),
 	}
+	// TTL guard (mirrors topicLLMFillTTL): the caller strips cancellation
+	// via context.WithoutCancel so a sleeping host's frozen stream would
+	// otherwise block the queue indefinitely — give the whole retry loop a
+	// generous deadline, so a dead batch fails fast instead of wedging the
+	// compile. Timed-out batches are marked failed and replay from the
+	// fingerprint cache next run.
+	mapCtx, cancel := context.WithTimeout(ctx, topicLLMMapTTL)
+	defer cancel()
 	// the upstream occasionally answers 200 with a zero-byte completion
 	// (observed under concurrent enrichment pressure) — retry: the batches
 	// are idempotent reads, a flaky empty must not drop a document's
@@ -142,12 +160,12 @@ func compileMAP(ctx context.Context, model *core.ModelId, batchText string) ([]C
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
 			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
+			case <-mapCtx.Done():
+				return nil, mapCtx.Err()
 			case <-time.After(time.Duration(attempt) * 2 * time.Second):
 			}
 		}
-		extracts, err := compileMAPOnce(ctx, llm, messages)
+		extracts, err := compileMAPOnce(mapCtx, llm, messages)
 		if err == nil {
 			return extracts, nil
 		}
