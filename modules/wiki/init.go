@@ -277,6 +277,16 @@ func init() {
 	// every live page that has none, then resolve the fresh links
 	api.HandleUIMethod(api.POST, "/wiki/kb/:id/_relink", handler.relinkKBMentions,
 		api.RequireLogin(), api.RequirePermission(updateArticlePermission))
+	// KB-level relation completion: fill entity relations against the
+	// settled pool + ontology vocabulary (advisory, idempotent)
+	api.HandleUIMethod(api.POST, "/wiki/kb/:id/_complete_relations", handler.completeKbRelations,
+		api.RequireLogin(), api.RequirePermission(updateEntityPermission))
+	// relation-completion console: progress/logs of the current or last run,
+	// and cancel
+	api.HandleUIMethod(api.GET, "/wiki/kb/:id/_complete_relations", handler.relationCompletionStatus,
+		api.RequireLogin(), api.RequirePermission(readEntityPermission))
+	api.HandleUIMethod(api.POST, "/wiki/kb/:id/_complete_relations/_cancel", handler.cancelRelationCompletion,
+		api.RequireLogin(), api.RequirePermission(updateEntityPermission))
 
 	// knowledge compiler (W9): four-stage pipeline over the KB's source
 	// documents — every output is a governance proposal
