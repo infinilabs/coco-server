@@ -47,6 +47,12 @@ const (
 	// entities must not flood the queue in a single pass; the next sweep
 	// (24h cadence) picks up the rest, and adoption resolves them steadily
 	entityShellProposalsPerRun = 10
+	// entityEnrichDismissCoolDown is how long a dismissed entity_enrich
+	// finding stays quiet before a still-bare shell resurfaces. Dismiss means
+	// "I decided not to enrich this now" — the sweep's idempotency key only
+	// tracks open rows, so without this a dismissal re-files the identical
+	// finding on the very next 24h pass (dismiss does not change the shell).
+	entityEnrichDismissCoolDown = 7 * 24 * time.Hour
 )
 
 func init() {
@@ -578,6 +584,36 @@ func openProposalKeys(ctx context.Context) map[string]bool {
 	return out
 }
 
+// dismissedEntityEnrichKeys returns the entity ids whose entity_enrich
+// proposal was dismissed within the cool-down window. The sweep honors a
+// dismissal: the open-only idempotency key above re-files the identical
+// bare-shell finding every pass (dismiss does not change the shell), so the
+// cool-down is the only thing standing between a dismissal and re-spam.
+// After the window a still-bare shell resurfaces (it never self-healed).
+func dismissedEntityEnrichKeys(ctx context.Context, coolDown time.Duration) map[string]bool {
+	out := map[string]bool{}
+	ormCtx := orm.NewContextWithParent(ctx)
+	ormCtx.DirectReadAccess()
+	orm.WithModel(ormCtx, &core.WikiGovernanceProposal{})
+	res, err := orm.SearchV2(ormCtx, orm.NewQuery().Size(10000).
+		Filter(orm.TermQuery("type", core.WikiGovernanceEntityEnrich),
+			orm.TermQuery("status", core.WikiGovernanceDismissed)))
+	if err != nil {
+		return out
+	}
+	proposals, _, err := elastic.DecodeHits[core.WikiGovernanceProposal](res)
+	if err != nil {
+		return out
+	}
+	cutoff := time.Now().Add(-coolDown)
+	for _, p := range proposals {
+		if p.ResolvedAt != nil && p.ResolvedAt.After(cutoff) {
+			out[p.ArticleID] = true
+		}
+	}
+	return out
+}
+
 // proposalAnchorState reads the anchor's history for one proposal type: the
 // row still open under the anchor, if any (the row a new report folds into),
 // and how many rows exist (the generation the next filing claims). The open
@@ -761,6 +797,7 @@ func sweepEntityShells(ctx *orm.Context, kb *core.WikiKnowledgeBase) int {
 		return 0
 	}
 
+	dismissed := dismissedEntityEnrichKeys(ctx, entityEnrichDismissCoolDown)
 	noDesc, noSources, filed := 0, 0, 0
 	for i := range entities {
 		e := &entities[i]
@@ -777,6 +814,12 @@ func sweepEntityShells(ctx *orm.Context, kb *core.WikiKnowledgeBase) int {
 		// twin (legacy kb-less rows from the pre-binding era) may carry the
 		// text; the apply action adopts it, otherwise a human writes one.
 		if hasDesc || hasSources || filed >= entityShellProposalsPerRun {
+			continue
+		}
+		// honor a recent dismissal: the operator already decided not to
+		// enrich this shell, and dismissal does not change it — re-filing
+		// the identical finding on the next pass is noise, not signal
+		if dismissed[e.ID] {
 			continue
 		}
 		if FileEntityGovernanceProposal(kb.ID, e, core.WikiGovernanceEntityEnrich,
