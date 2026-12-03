@@ -211,6 +211,38 @@ export function Component() {
     return <Tag>{item.run.state}</Tag>;
   };
 
+  // deletion reconciliation badge: surface the safety-rail fires (empty
+  // source / mass-deletion withhold) so operators see them at a glance.
+  const reconcileTag = (item: SyncStatusItem) => {
+    const r = item.run?.reconcile;
+    if (!r) return null;
+    if (r.warning === 'empty_source') {
+      return (
+        <Tooltip title={t('page.searchOps.reconcileEmptySource')}>
+          <Tag color="orange">{t('page.searchOps.reconcileWarningTag')}</Tag>
+        </Tooltip>
+      );
+    }
+    if (r.warning === 'mass_deletion') {
+      const pct = r.engine > 0 ? Math.round((r.missing / r.engine) * 100) : 0;
+      return (
+        <Tooltip
+          title={t('page.searchOps.reconcileMassDeletion', {
+            percent: String(pct),
+            missing: String(r.missing),
+            engine: String(r.engine)
+          })}
+        >
+          <Tag color="red">{t('page.searchOps.reconcileWarningTag')}</Tag>
+        </Tooltip>
+      );
+    }
+    if (r.marked > 0) {
+      return <Tag>{t('page.searchOps.reconcileMarkedTag', { marked: String(r.marked) })}</Tag>;
+    }
+    return null;
+  };
+
   // age of the oldest in-flight document, in minutes — fresh means the
   // backlog drains, a growing number means a stuck pipeline
   const oldestIndexingAge = () => {
@@ -247,10 +279,11 @@ export function Component() {
       width: 220,
       render: (_: unknown, item: SyncStatusItem) =>
         item.run ? (
-          <Space size={4}>
+          <Space size={4} wrap>
             {runStateTag(item)}
+            {reconcileTag(item)}
             <span className="text-12px">
-              {t('page.searchOps.syncRunProgress', { batches: String(item.run.batches), documents: String(item.run.documents) })}
+              {t('page.searchOps.syncRunProgress', { documents: String(item.run.documents) })}
             </span>
           </Space>
         ) : (

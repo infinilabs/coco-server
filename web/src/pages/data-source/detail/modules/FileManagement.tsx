@@ -1,4 +1,4 @@
-import { CheckCircleFilled, CloseCircleFilled, DatabaseOutlined, DownOutlined, EllipsisOutlined, ExclamationCircleOutlined, FilterOutlined, RightOutlined } from '@ant-design/icons';
+import { CheckCircleFilled, CloseCircleFilled, DatabaseOutlined, DownOutlined, EllipsisOutlined, ExclamationCircleOutlined, FilterOutlined, LoadingOutlined, MinusCircleFilled, RightOutlined } from '@ant-design/icons';
 import type { MenuProps, TableColumnsType, TableProps } from 'antd';
 import { Avatar, Button, Dropdown, Popover, Segmented, Table, Tag, Tooltip, Typography, message } from 'antd';
 import Search from 'antd/es/input/Search';
@@ -389,15 +389,32 @@ const FileManagement = props => {
     // },
     {
       title: t('common.status'),
-      dataIndex: 'processed',
+      dataIndex: 'status',
       width: '80px',
-      render: (processed: boolean, record: any) => {
-        const icon =
-          processed === true ? (
-            <CheckCircleFilled className='text-[var(--ant-color-success)]' />
-          ) : (
-            <CloseCircleFilled className='text-[var(--ant-color-error)]' />
-          );
+      render: (status: string, record: any) => {
+        // 状态列的正确来源是生命周期终态 status（indexing/completed/failed），
+        // 而非 processed（是否被 pipeline enrich）。processed 二值渲染会把
+        // folder（passthrough 恒 false）与竞态残留文档一律误判成红叉。
+        // 空值 = 存量未盖章文档，显示灰色缺省，不误导为成功/失败。
+        let icon: React.ReactNode;
+        let label: string;
+        switch (status) {
+          case 'completed':
+            icon = <CheckCircleFilled className='text-[var(--ant-color-success)]' />;
+            label = t('page.preview.processing.statusCompleted');
+            break;
+          case 'failed':
+            icon = <CloseCircleFilled className='text-[var(--ant-color-error)]' />;
+            label = t('page.preview.processing.statusFailed');
+            break;
+          case 'indexing':
+            icon = <LoadingOutlined className='text-[var(--ant-color-primary)]' />;
+            label = t('page.preview.processing.statusIndexing');
+            break;
+          default:
+            icon = <MinusCircleFilled className='text-[var(--ant-color-text-quaternary)]' />;
+            label = t('page.preview.processing.statusLegacy');
+        }
         // the parsing popover (W13b artifact face): lazy-mounted on first
         // open, destroyed on close so each visit refetches fresh state.
         // 固定高度 + 内部滚动：antd 默认 placement=top，若浮层高度随异步
@@ -426,7 +443,9 @@ const FileManagement = props => {
             title={null}
             trigger='click'
           >
-            <span className='cursor-pointer'>{icon}</span>
+            <Tooltip title={label}>
+              <span className='cursor-pointer'>{icon}</span>
+            </Tooltip>
           </Popover>
         );
       }

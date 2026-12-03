@@ -407,6 +407,9 @@ export function Component() {
   const act = (proposal: GovernanceProposal, to: string) => {
     updateWikiGovernanceStatus(proposal.id, to).then(() => {
       window.$message?.success(t('common.updateSuccess'));
+      // drop the handled id from the checked set — a row action finishing
+      // the last checked proposal must collapse the batch bar too
+      setSelected(prev => prev.filter(x => x !== proposal.id));
       fetchData();
     });
   };
@@ -418,6 +421,7 @@ export function Component() {
       .then((res: any) => {
         const action = res?.applied || '';
         window.$message?.success(t('page.wiki.governance.applied', { action }));
+        setSelected(prev => prev.filter(x => x !== proposal.id));
         // stay on the queue — the review work is batch work; the outcome is
         // visible via the refreshed list and the generated page via its row
         fetchData();
@@ -464,12 +468,14 @@ export function Component() {
           <div className='mb-10px flex items-center gap-8px text-12.5px color-[var(--wiki-text-3)]'>
             {/* select-all over the whole filtered queue (the fetched window),
                 not just the visible page — batch actions are the point */}
-            <Checkbox
-              checked={proposals.length > 0 && selected.length >= proposals.length}
-              indeterminate={selected.length > 0 && selected.length < proposals.length}
-              onChange={e => setSelected(e.target.checked ? proposals.map(p2 => p2.id) : [])}
-            />
-            <span>{t('page.wiki.governance.selectAll')}</span>
+            {status === 'open' && (
+              <Checkbox
+                checked={proposals.length > 0 && selected.length >= proposals.length}
+                indeterminate={selected.length > 0 && selected.length < proposals.length}
+                onChange={e => setSelected(e.target.checked ? proposals.map(p2 => p2.id) : [])}
+              />
+            )}
+            {status === 'open' && <span>{t('page.wiki.governance.selectAll')}</span>}
             <span>{t('page.wiki.governance.subtitle')}</span>
           </div>
           {/* batch review bar: only when something is checked */}
@@ -568,7 +574,7 @@ export function Component() {
                   style={proposal.id === focusId
                     ? { background: 'var(--ant-color-primary-bg)', borderColor: 'var(--ant-color-primary-border)' }
                     : undefined}
-                  actions={[
+                  actions={proposal.status === 'open' ? [
                     APPLICABLE.has(proposal.type) && (
                       <Popconfirm
                         key='apply'
@@ -614,15 +620,17 @@ export function Component() {
                         {t('page.wiki.governance.dismiss')}
                       </Button>
                     </Popconfirm>
-                  ].filter(Boolean)}
+                  ].filter(Boolean) : []}
                 >
                   <List.Item.Meta
                     avatar={
-                      <Checkbox
-                        checked={selected.includes(proposal.id)}
-                        onClick={e => e.stopPropagation()}
-                        onChange={e => toggleSelected(proposal.id, e.target.checked)}
-                      />
+                      proposal.status === 'open' ? (
+                        <Checkbox
+                          checked={selected.includes(proposal.id)}
+                          onClick={e => e.stopPropagation()}
+                          onChange={e => toggleSelected(proposal.id, e.target.checked)}
+                        />
+                      ) : undefined
                     }
                     description={
                       <Space

@@ -1,5 +1,5 @@
 import { Database, RefreshCw } from 'lucide-react';
-import { Button, Card, Collapse, Modal, Table, Tag, Tooltip, message } from 'antd';
+import { Alert, Button, Card, Collapse, Modal, Table, Tag, Tooltip, message } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -8,9 +8,11 @@ import { formatESSearchResult } from '@/service/request/es';
 import {
   fetchProcessingOverview,
   fetchSyncStatus,
+  markDeletedAtSource,
   retryFailedDocs,
   ProcessingFailedDoc,
   ProcessingOverview,
+  ReconcileState,
   SyncStatusItem
 } from '@/service/api/search-ops';
 import {
@@ -52,6 +54,7 @@ export default function StatsOverview({ id }: Props) {
   const [syncItem, setSyncItem] = useState<SyncStatusItem | null>(null);
   const [loading, setLoading] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [marking, setMarking] = useState(false);
   const loadingRef = useRef(false);
 
   const load = useCallback(async () => {
@@ -94,9 +97,14 @@ export default function StatsOverview({ id }: Props) {
   // 生命周期堆叠条数据：比例即状态分布（分母口径 = capabilities 文档总数，缺省用状态合计）
   const failedCount = processing?.statuses?.failed ?? 0;
   const st = processing?.statuses;
+  // 排队中（已采集未处理）：connector 采集的文档在 enrich 完成前不落库为 indexing，
+  // 后端用「本次采集 run 的文档数 − 终态文档数」补齐，进度条才不至于永远绿满
+  const inFlight = processing?.in_flight ?? 0;
+  // 「处理中(indexing)」段已移除：connector 采集路径在 enrich 完成前不落库，
+  // 该状态恒为 0、取不到真实值；在途进度由「排队中(in_flight)」段反映。
   const parts = [
     { key: 'completed', count: st?.completed ?? 0, color: '#389e0d', label: t('page.searchOps.statusCompleted') },
-    { key: 'indexing', count: st?.indexing ?? 0, color: '#1677ff', label: t('page.searchOps.statusIndexing') },
+    { key: 'in_flight', count: inFlight, color: '#1677ff', label: t('page.searchOps.statusInFlight') },
     { key: 'failed', count: failedCount, color: '#cf1322', label: t('page.searchOps.statusFailed') },
     { key: 'legacy', count: st?.legacy ?? 0, color: 'var(--ant-color-text-quaternary)', label: t('page.searchOps.statusLegacy') }
   ];
@@ -132,6 +140,31 @@ export default function StatsOverview({ id }: Props) {
     }
   }, [t, load]);
 
+  // confirm a withheld mass-deletion: mark the pending missing docs as
+  // source_deleted (reversible — reappearance clears the tombstone)
+  const confirmMarkDeleted = useCallback(() => {
+    const missing = syncItem?.run?.reconcile?.missing ?? 0;
+    Modal.confirm({
+      title: t('page.searchOps.reconcileMarkTitle'),
+      content: t('page.searchOps.reconcileMarkConfirm', { total: String(missing) }),
+      okText: t('page.searchOps.reconcileMarkOk'),
+      cancelText: t('common.cancel'),
+      onOk: async () => {
+        setMarking(true);
+        try {
+          const res: any = await markDeletedAtSource(id);
+          const d = res?.data ?? {};
+          message.success(t('page.searchOps.reconcileMarkDone', { marked: String(d.marked ?? 0) }));
+          await load();
+        } catch (e: any) {
+          message.error(e?.response?.data?.message ?? e?.message ?? t('page.searchOps.loadFailed'));
+        } finally {
+          setMarking(false);
+        }
+      }
+    });
+  }, [t, id, load, syncItem]);
+
   const runStateTag = () => {
     const run = syncItem?.run;
     if (!run) return <Tag>{t('page.searchOps.syncNever')}</Tag>;
@@ -141,6 +174,31 @@ export default function StatsOverview({ id }: Props) {
     if (run.state === 'superseded') return <Tag color="orange">{t('page.searchOps.syncSuperseded')}</Tag>;
     return <Tag>{run.state}</Tag>;
   };
+
+  // deletion reconciliation notice: the safety rails (empty source /
+  // mass-deletion withhold) must be visible, not a silent log-only skip.
+  const reconcileNotice = (() => {
+    const r: ReconcileState | null | undefined = syncItem?.run?.reconcile;
+    if (!r) return null;
+    if (r.warning === 'empty_source') {
+      return { type: 'warning' as const, text: t('page.searchOps.reconcileEmptySource') };
+    }
+    if (r.warning === 'mass_deletion') {
+      const pct = r.engine > 0 ? Math.round((r.missing / r.engine) * 100) : 0;
+      return {
+        type: 'warning' as const,
+        text: t('page.searchOps.reconcileMassDeletion', {
+          percent: String(pct),
+          missing: String(r.missing),
+          engine: String(r.engine)
+        })
+      };
+    }
+    if (r.marked > 0) {
+      return { type: 'info' as const, text: t('page.searchOps.reconcileMarked', { marked: String(r.marked) }) };
+    }
+    return null;
+  })();
 
   const failedColumns = [
     { title: t('page.searchOps.failedDocTitle'), dataIndex: 'title', ellipsis: true },
@@ -171,16 +229,7 @@ export default function StatsOverview({ id }: Props) {
   ].filter(Boolean) as string[];
 
   return (
-    <Card
-      size="small"
-      extra={
-        failedCount > 0 && (
-          <Button size="small" danger loading={retrying} onClick={retryFailed}>
-            {t('page.searchOps.retryFailed')}
-          </Button>
-        )
-      }
-    >
+    <Card size="small">
       {/* 上下布局：数据源信息（上）/ 解析统计 + 采集状态（下） */}
       <div className="flex flex-col gap-12px">
         {/* 上：数据源基本信息 */}
@@ -239,7 +288,7 @@ export default function StatsOverview({ id }: Props) {
                     p.count > 0 && (
                       <div
                         key={p.key}
-                        className={p.key === 'indexing' ? 'h-full animate-pulse' : 'h-full'}
+                        className={p.key === 'in_flight' ? 'h-full animate-pulse' : 'h-full'}
                         style={{ width: `${(p.count / barTotal) * 100}%`, minWidth: 3, background: p.color }}
                         title={`${p.label} ${p.count}`}
                       />
@@ -286,6 +335,21 @@ export default function StatsOverview({ id }: Props) {
             <Button size="small" type="text" className="h-20px! w-20px! p-0!" icon={<RefreshCw className="h-12px w-12px" />} loading={loading} onClick={load} />
           </Tooltip>
         </div>
+
+        {reconcileNotice && (
+          <Alert
+            type={reconcileNotice.type}
+            showIcon
+            message={reconcileNotice.text}
+            action={
+              syncItem?.run?.reconcile?.warning === 'mass_deletion' ? (
+                <Button size="small" danger loading={marking} onClick={confirmMarkDeleted}>
+                  {t('page.searchOps.reconcileMarkAction')}
+                </Button>
+              ) : undefined
+            }
+          />
+        )}
       </div>
 
       {processing?.failed?.length ? (
@@ -296,6 +360,11 @@ export default function StatsOverview({ id }: Props) {
             {
               key: 'failed',
               label: `${t('page.searchOps.failedTitle')} (${processing.failed_top})`,
+              extra: (
+                <Button size="small" danger loading={retrying} onClick={retryFailed}>
+                  {t('page.searchOps.retryFailed')}
+                </Button>
+              ),
               children: (
                 <Table<ProcessingFailedDoc>
                   rowKey="id"

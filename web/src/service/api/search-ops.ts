@@ -116,6 +116,8 @@ export interface ProcessingLive {
 
 export interface ProcessingOverview {
   statuses: Record<string, number>;
+  /** collected-but-not-yet-enriched documents (connector sources never persist the indexing intermediate state) */
+  in_flight?: number;
   failed: ProcessingFailedDoc[];
   failed_top: number;
   live?: ProcessingLive;
@@ -139,14 +141,29 @@ export function retryFailedDocs(datasource?: string) {
 }
 
 /** W8: per-datasource ingestion state — sync config, dispatcher tick, incremental cursor, run journal */
+export interface ReconcileState {
+  seen: number;
+  engine: number;
+  missing: number;
+  marked: number;
+  cleared: number;
+  warning: '' | 'empty_source' | 'mass_deletion';
+  at: number;
+  /** engine doc IDs absent from the source, present only when marking was withheld */
+  missing_ids?: string[];
+}
+
 export interface SyncRunState {
   run_id: string;
   state: string;
   started_at: number;
   updated_at: number;
+  /** unix millis; 0 while a run is still in flight (finished_at == updated_at once completed) */
+  finished_at?: number;
   batches: number;
   documents: number;
   stale: boolean;
+  reconcile?: ReconcileState | null;
 }
 
 export interface SyncStatusItem {
@@ -165,5 +182,13 @@ export function fetchSyncStatus() {
   return request<{ items: SyncStatusItem[]; total: number }>({
     method: 'get',
     url: '/datasource/_sync_status'
+  });
+}
+
+/** confirm a withheld mass-deletion: mark the pending missing docs as source_deleted */
+export function markDeletedAtSource(datasourceId: string) {
+  return request<{ marked: number; requested: number }>({
+    method: 'post',
+    url: `/datasource/${datasourceId}/_reconcile/mark_deleted`
   });
 }

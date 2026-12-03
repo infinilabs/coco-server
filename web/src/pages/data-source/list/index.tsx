@@ -1,6 +1,7 @@
-import { DatabaseOutlined, EllipsisOutlined, ExclamationCircleOutlined, FilterOutlined, PlusOutlined } from '@ant-design/icons';
+import { CheckCircleFilled, CloseCircleFilled, DatabaseOutlined, EllipsisOutlined, ExclamationCircleOutlined, FilterOutlined, MinusCircleOutlined, PlusOutlined, SyncOutlined, WarningFilled } from '@ant-design/icons';
 import PageHeaderTitle from '@/components/stateless/common/PageHeaderTitle';
-import { Avatar, Button, Dropdown, Switch, Table, message } from 'antd';
+import { formatDate } from '@/components/DateTime';
+import { Avatar, Button, Dropdown, Switch, Table, Tooltip, message } from 'antd';
 import type { MenuProps, TableColumnsType, TableProps } from 'antd';
 import Search from 'antd/es/input/Search';
 
@@ -10,6 +11,8 @@ import { GoogleDriveSVG, HugoSVG, NotionSVG, YuqueSVG } from '@/components/icons
 import useQueryParams from '@/hooks/common/queryParams';
 import { deleteDatasource, fetchDataSourceList, getConnectorByIDs, updateDatasource } from '@/service/api';
 import { triggerDatasourceSync } from '@/service/api/data-source';
+import { fetchSyncStatus } from '@/service/api/search-ops';
+import type { SyncRunState, SyncStatusItem } from '@/service/api/search-ops';
 import { formatESSearchResult } from '@/service/request/es';
 import { Api } from '@/types/api';
 
@@ -171,6 +174,53 @@ export function Component() {
         setLoading(false);
       });
   };
+  // 同步状态图标：数据源列表里的紧凑版（语义与文案同 search-ops），
+  // 悬停 Tooltip 展示完整详情（时间 + 状态 + 进度 + 对账结果）
+  const syncRunStateText = (run: SyncRunState) => {
+    if (run.stale) return t('page.searchOps.syncStale');
+    if (run.state === 'running') return t('page.searchOps.syncRunning');
+    if (run.state === 'completed') return t('page.searchOps.syncCompleted');
+    if (run.state === 'superseded') return t('page.searchOps.syncSuperseded');
+    return run.state;
+  };
+
+  const syncRunIcon = (run: SyncRunState) => {
+    const r = run.reconcile;
+    if (run.stale) return <CloseCircleFilled style={{ color: 'var(--ant-color-error)' }} />;
+    if (r?.warning === 'mass_deletion') return <WarningFilled style={{ color: 'var(--ant-color-error)' }} />;
+    if (r?.warning === 'empty_source') return <WarningFilled style={{ color: 'var(--ant-color-warning)' }} />;
+    if (run.state === 'running') return <SyncOutlined spin style={{ color: 'var(--ant-color-info)' }} />;
+    if (run.state === 'completed') return <CheckCircleFilled style={{ color: 'var(--ant-color-success)' }} />;
+    if (run.state === 'superseded') return <WarningFilled style={{ color: 'var(--ant-color-warning)' }} />;
+    return <MinusCircleOutlined style={{ color: 'var(--ant-color-text-quaternary)' }} />;
+  };
+
+  const syncRunReconcile = (run: SyncRunState) => {
+    const r = run.reconcile;
+    if (!r) return null;
+    if (r.warning === 'empty_source') {
+      return <div>{t('page.searchOps.reconcileEmptySource')}</div>;
+    }
+    if (r.warning === 'mass_deletion') {
+      const pct = r.engine > 0 ? Math.round((r.missing / r.engine) * 100) : 0;
+      return <div>{t('page.searchOps.reconcileMassDeletion', { percent: String(pct), missing: String(r.missing), engine: String(r.engine) })}</div>;
+    }
+    return null;
+  };
+
+  const syncRunDetail = (run: SyncRunState) => {
+    const ts = run.finished_at || run.updated_at || run.started_at;
+    return (
+      <div className="flex flex-col gap-4px text-left">
+        <div className="whitespace-nowrap">{syncRunStateText(run)} · {formatDate(ts)}</div>
+        {syncRunReconcile(run)}
+        {run.reconcile && run.reconcile.marked > 0 ? (
+          <div>{t('page.searchOps.reconcileMarkedTag', { marked: String(run.reconcile.marked) })}</div>
+        ) : null}
+      </div>
+    );
+  };
+
   const columns: TableColumnsType<Datasource> = [
     {
       dataIndex: 'name',
@@ -293,6 +343,27 @@ export function Component() {
     //   title: t('page.datasource.columns.sync_policy'),
     // },
     {
+      key: 'sync_run',
+      minWidth: 170,
+      align: 'center',
+      title: t('page.datasource.columns.latest_sync_time'),
+      render: (_: unknown, record: Datasource) => {
+        const run = syncStatus[record.id]?.run;
+        if (!run) {
+          return (
+            <Tooltip title={t('page.searchOps.syncNever')}>
+              <MinusCircleOutlined style={{ color: 'var(--ant-color-text-quaternary)' }} />
+            </Tooltip>
+          );
+        }
+        return (
+          <Tooltip title={syncRunDetail(run)} overlayStyle={{ maxWidth: 420 }}>
+            <span className="inline-flex cursor-pointer items-center">{syncRunIcon(run)}</span>
+          </Tooltip>
+        );
+      }
+    },
+    {
       dataIndex: 'updated',
       minWidth: 150,
       title: t('page.datasource.labels.updated'),
@@ -377,11 +448,26 @@ export function Component() {
   const [data, setData] = useState(initialData);
   const [loading, setLoading] = useState(false);
   const [syncingId, setSyncingId] = useState<string | undefined>(undefined);
+  const [syncStatus, setSyncStatus] = useState<Record<string, SyncStatusItem>>({});
 
   const [keyword, setKeyword] = useState();
 
+  const loadSyncStatus = async () => {
+    try {
+      const res = await fetchSyncStatus();
+      const map: Record<string, SyncStatusItem> = {};
+      for (const it of res?.data?.items ?? []) {
+        if (it?.id) map[it.id] = it;
+      }
+      setSyncStatus(map);
+    } catch {
+      // 非致命：同步列降级为「从未运行」
+    }
+  };
+
   const fetchData = async () => {
     setLoading(true);
+    loadSyncStatus();
     const res = await fetchDataSourceList(queryParams);
     if (res?.data) {
       const newData = formatESSearchResult(res?.data);

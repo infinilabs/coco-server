@@ -30,7 +30,7 @@ import { TypeBadge } from '../../../ResultList/SearchResults/internal/TypeBadge'
 import { normalizeFileType } from '../../../ResultList/SearchResults/internal/normalizeFileType';
 import { isEntityHit, isWikiHit, WikiBadge } from '../../../components/WikiBadge';
 import EntityDetail from '../../../components/EntityDetail';
-import { isImageUrlLike } from '../../../utils/utils';
+import { isImageUrlLike, unwrapWikiLinks } from '../../../utils/utils';
 import loadingFailedSvg from '../../../icons/file-loading-failed.svg';
 
 const { Text } = Typography;
@@ -405,6 +405,7 @@ const DocDetail: FC<DocDetailProps> = props => {
   // We only show this for real raw content (raw_content_returns_file === true); for external links we
   // do not display the content because the raw_content endpoint just returns a JSON wrapper.
   const hasGenericPreview =
+    data?.type !== 'folder' &&
     data?.metadata?.raw_content_returns_file === true &&
     Boolean(data?.metadata?.raw_content) &&
     !isInlinePreview &&
@@ -414,7 +415,10 @@ const DocDetail: FC<DocDetailProps> = props => {
   // preview, but the hit itself carries the captured body — content first,
   // summary as the fallback — which beats the empty state every time
   const hasFilePreview = isInlinePreview || hasCollapsiblePreview || hasGenericPreview;
-  const capturedBody: string = hasFilePreview ? '' : data?.content || data?.summary || '';
+  // wiki captures carry `[[type:name]]` entity wikilinks that the markdown
+  // renderer here does not understand — unwrap to the plain entity name before
+  // rendering (the full reading surface handles capsules; this is a quick preview)
+  const capturedBody: string = hasFilePreview ? '' : unwrapWikiLinks(data?.content || data?.summary || '') ?? '';
   const isSummaryOnly = Boolean(capturedBody) && !data?.content;
 
   const collapseItems = useMemo(() => {

@@ -688,20 +688,48 @@ export function Component() {
   // (the graph deep-link sent readers off mid-article context)
   const [capsuleEntityId, setCapsuleEntityId] = useState<string | null>(null);
 
+  // ground a one-sentence description for a proposed entity in the article's
+  // own body (the first sentence naming it, else the article summary) —
+  // mirroring the backend promotion grounding. Without this, a one-click
+  // repair lands a name-only bare shell that circles back through the
+  // entity_enrich governance queue.
+  const describeEntity = (name: string): string => {
+    const fallback = (article?.summary || '').trim();
+    const content = article?.content || '';
+    const lower = name.toLowerCase();
+    if (content) {
+      const sentences = content.split(/(?<=[。！？!?.\n])/);
+      for (const raw of sentences) {
+        const claim = raw
+          .replace(/\[\[([^\]|]+)\]\]/g, '$1')
+          .replace(/\[\[[^\]]+\|([^\]]+)\]\]/g, '$1')
+          .trim();
+        if (claim && claim.toLowerCase().includes(lower)) {
+          return claim.length > 160 ? claim.slice(0, 160) + '…' : claim;
+        }
+      }
+    }
+    return fallback ? (fallback.length > 160 ? fallback.slice(0, 160) + '…' : fallback) : '';
+  };
+
   const runRepair = async () => {
     if (!article?.id || unresolvedLinks.length === 0) return;
     setRepairing(true);
     let okCount = 0;
     try {
       const results = await Promise.all(
-        unresolvedLinks.map(lp =>
-          // lenient: undeclared types degrade to concept (the schema is the
-          // source of truth — unknown wikilink types still bind, the operator
-          // can re-type later in the entity manager)
-          createWikiEntity({ name: lp.name, type: lp.type || 'concept', kb_id: kbId || undefined, lenient: true })
+        unresolvedLinks.map(lp => {
+          const description = describeEntity(lp.name);
+          return createWikiEntity({
+            name: lp.name,
+            type: lp.type || 'concept',
+            description: description || undefined,
+            kb_id: kbId || undefined,
+            lenient: true,
+          })
             .then(res => ({ name: lp.name, ok: Boolean((res as any)?._id) }))
-            .catch(() => ({ name: lp.name, ok: false }))
-        )
+            .catch(() => ({ name: lp.name, ok: false }));
+        })
       );
       okCount = results.filter(r => r.ok).length;
       await relinkWikiArticle(article.id);
@@ -820,8 +848,11 @@ export function Component() {
       .map((seg, i) =>
         i % 2 === 1
           ? seg
-          : seg.replace(/(`[^`\n]+`)|\[\[([^\[\]]+)]]/g, (match, code: string, inner: string) => {
+          : seg.replace(/(`[^`\n]+`)|\[\[([^\[\]]+)]]/g, (match, code: string, inner: string, offset: number, full: string) => {
               if (code) return code;
+              // Coco config template syntax `$[[env.VAR]]` is a variable
+              // reference, not a wikilink — leave it untouched.
+              if (offset > 0 && full[offset - 1] === '$') return match;
               const link = parseWikilinkInner(inner);
               if (!link) return match;
               return `[${link.label}](#wikilink?t=${encodeURIComponent(link.type)}&n=${encodeURIComponent(link.label)})`;

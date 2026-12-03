@@ -434,7 +434,7 @@ export function reportWikiCorrection(body: {
   return request({ data: body, method: 'post', url: '/wiki/governance/_correction' });
 }
 
-export function createWikiEntity(body: { name: string; type?: string; subtype?: string; aliases?: string[]; status?: string; properties?: Record<string, unknown>; relations?: { relation: string; target_id: string }[]; kb_id?: string; lenient?: boolean }) {
+export function createWikiEntity(body: { name: string; type?: string; subtype?: string; aliases?: string[]; description?: string; status?: string; properties?: Record<string, unknown>; relations?: { relation: string; target_id: string }[]; kb_id?: string; lenient?: boolean }) {
   return request<{ _id: string }>({ method: 'post', data: body, url: '/wiki/entity/' }).then(res => res?.data);
 }
 
@@ -822,8 +822,17 @@ export function batchUpdateWikiGovernanceStatus(ids: string[], status: string) {
   return request<{ updated: number; unchanged: number; skipped: number }>({
     method: 'put',
     data: { ids, status },
-    url: '/wiki/governance/_batch_status'
-  }).then(res => (res as any)?.data);
+    url: '/wiki/governance/_batch_status',
+    // the shared client defaults to 10s; large batches are sequential
+    // per-id updates and must not be aborted mid-flight
+    timeout: 120 * 1000
+  }).then(res => {
+    // flat requests resolve with { data, error } and never reject: without
+    // this rethrow a timeout showed "处理 0 条" success next to the global
+    // error toast while the server had actually finished the batch
+    if (res?.error) throw res.error;
+    return res?.data;
+  });
 }
 
 /** batch apply: kicks the background fix worker and returns immediately;

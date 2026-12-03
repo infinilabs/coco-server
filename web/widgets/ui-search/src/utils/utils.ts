@@ -188,6 +188,26 @@ export function cleanHighlightFragment(text?: string): string | undefined {
   return s || text.trim();
 }
 
+/**
+ * Unwrap wiki entity wikilinks for plain-text result snippets. Wiki content
+ * carries `[[type:name]]` markers (and, after a backend relink bug, a stray
+ * `type:` prefix in front of them — `type:[[type:name]]`) that read as broken
+ * prose outside the markdown pipeline. Both shapes unwrap to the entity name.
+ */
+export function unwrapWikiLinks(text?: string): string | undefined {
+  if (typeof text !== "string" || !text) return text;
+  return text
+    .replace(/([a-z_]+:)(\[\[)/g, "$2")
+    .replace(/\[\[([^\[\]]+)\]\]/g, (_m, inner: string) => {
+      const idx = inner.indexOf(":");
+      return idx > 0 ? inner.slice(idx + 1).trim() : inner;
+    })
+    // bare `type:name` left behind by an older relink bug (`concept:反向代理`
+    // with no `[[ ]]`). By now real wikilinks are already unwrapped above, so
+    // any remaining ontology-type prefix reads as broken prose — strip it.
+    .replace(/\b(?:person|organization|product|concept|event|document):(?=[\u4e00-\u9fffA-Za-z0-9])/g, "");
+}
+
 // shared debris stripper: markdown heading tokens plus a chain of
 // `Page Title #` anchor-heading segments (bounded so a mid-sentence `#`
 // inside the first ~80 chars can eat at most one segment)

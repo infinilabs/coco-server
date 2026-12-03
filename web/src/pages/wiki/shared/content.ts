@@ -290,7 +290,9 @@ export function plainDisplayText(text: string): string {
     // drop anything trailing a leftover marker opener
     .replace(/\s*\[Doc:[\s\S]*$/, '')
     .replace(/\[\[[^\[\]]*$/, '')
-    .replace(/\[\[([^\[\]]+)]]/g, (_m, inner: string) => {
+    .replace(/\[\[([^\[\]]+)]]/g, (m, inner: string, offset: number, full: string) => {
+      // `$[[env.VAR]]` is a config variable reference, not a wikilink
+      if (offset > 0 && full[offset - 1] === '$') return m;
       const link = parseWikilinkInner(inner);
       return link ? link.label : inner;
     });

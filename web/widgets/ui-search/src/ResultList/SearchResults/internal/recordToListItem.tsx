@@ -3,7 +3,7 @@ import { normalizeFileType } from "./normalizeFileType";
 import { isEntityHit, isWikiHit } from "../../../components/WikiBadge";
 
 import type { SearchResultListItem, SearchResultsRecord } from "../types";
-import { cleanHighlightFragment, cleanSummary, decodeHtmlEntities, isImageUrlLike } from "../../../utils/utils"
+import { cleanHighlightFragment, cleanSummary, decodeHtmlEntities, isImageUrlLike, unwrapWikiLinks } from "../../../utils/utils"
 
 export function recordToListItem(
   record: SearchResultsRecord,
@@ -15,9 +15,11 @@ export function recordToListItem(
   // matched terms); the fragment path strips heading debris in a marker-aware
   // way, the raw-field path is decoded and tidied as plain text
   const hl = record.highlight as Record<string, string[]> | undefined;
-  const summary = hl?.content?.[0] ?? hl?.summary?.[0]
-    ? cleanHighlightFragment(hl?.content?.[0] ?? hl?.summary?.[0])
-    : cleanSummary(decodeHtmlEntities(record.summary ?? record.content));
+  const summary = unwrapWikiLinks(
+    hl?.content?.[0] ?? hl?.summary?.[0]
+      ? cleanHighlightFragment(hl?.content?.[0] ?? hl?.summary?.[0])
+      : cleanSummary(decodeHtmlEntities(record.summary ?? record.content))
+  );
   const fileType = normalizeFileType(record.metadata?.file_extension ?? record.type);
 
   const sourceName = record.source?.name;
