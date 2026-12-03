@@ -2914,8 +2914,21 @@ const page: App.I18n.Schema['translation']['page'] = {
       object: 'Object',
       coco: 'Coco Server',
       generic: 'Generic',
+      mcp: 'MCP',
       created: 'Created At'
     },
+    groups: {
+      content: 'Content & Data',
+      ai: 'AI & Search',
+      connect: 'Connect & Extend',
+      wiki: 'Wiki',
+      system: 'System',
+      security: 'Security & Access',
+      ops: 'System Ops',
+      other: 'Other'
+    },
+    searchPlaceholder: 'Search resource or permission',
+    onlyChecked: 'Only show selected',
     new: {
       title: 'New Role'
     },

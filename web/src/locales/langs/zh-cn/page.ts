@@ -2890,8 +2890,21 @@ const page: App.I18n.Schema['translation']['page'] = {
       object: '操作对象',
       coco: 'Coco Server',
       generic: '通用',
+      mcp: 'MCP',
       created: '创建时间'
     },
+    groups: {
+      content: '内容与数据',
+      ai: 'AI 与搜索',
+      connect: '连接与扩展',
+      wiki: '知识库 Wiki',
+      system: '系统管理',
+      security: '安全与权限',
+      ops: '系统运维',
+      other: '其他'
+    },
+    searchPlaceholder: '搜索资源或权限',
+    onlyChecked: '仅看已选',
     new: {
       title: '新增角色'
     },
