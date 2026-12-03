@@ -480,16 +480,27 @@ func resolveOrCreateEntity(ctx *orm.Context, extracted *extractedEntity, doc *co
 
 	extractedType := strings.ToLower(strings.TrimSpace(extracted.Type))
 
+	// target review status for this extraction: computed up front so the
+	// merge path applies the same rise-only discipline as a fresh create
+	// (RaiseEntityStatus: proposed < reviewed < published, retired terminal).
+	// An auto-approve KB publishes new extractions directly instead of
+	// gating them behind human review.
+	targetStatus := core.WikiEntityProposed
+	if wiki.KBAutoApprove(ctx, kbID) {
+		targetStatus = core.WikiEntityPublished
+	}
+
 	if existing := findEntityByName(ctx, kbID, extracted.Name); existing != nil {
 		// same name, conflicting types: keep merging the provenance but let
 		// the governance queue ask the human whether to split (O2)
-		if existing.Type != "" && extractedType != "" && existing.Type != extractedType {
+		if existing.Type != "" && extractedType != "" && !strings.EqualFold(existing.Type, extractedType) {
 			wiki.FileEntityGovernanceProposal(kbID, existing, core.WikiGovernanceEntityConflict,
 				fmt.Sprintf("document %q mentions %q as %q, existing entity is %q", doc.Title, extracted.Name, extractedType, existing.Type),
 				util.MapStr{"doc_id": doc.ID, "existing_type": existing.Type, "extracted_type": extractedType})
 		}
 		mergeExtractedInto(existing, extracted)
 		appendEntitySource(existing, extracted, doc)
+		wiki.RaiseEntityStatus(existing, targetStatus)
 		if err := orm.Update(ctx, existing); err != nil {
 			return nil, false, err
 		}
@@ -501,13 +512,14 @@ func resolveOrCreateEntity(ctx *orm.Context, extracted *extractedEntity, doc *co
 			continue
 		}
 		if existing := findEntityByName(ctx, kbID, alias); existing != nil {
-			if existing.Type != "" && extractedType != "" && existing.Type != extractedType {
+			if existing.Type != "" && extractedType != "" && !strings.EqualFold(existing.Type, extractedType) {
 				wiki.FileEntityGovernanceProposal(kbID, existing, core.WikiGovernanceEntityConflict,
 					fmt.Sprintf("document %q mentions alias %q of %q as %q, existing entity is %q", doc.Title, alias, extracted.Name, extractedType, existing.Type),
 					util.MapStr{"doc_id": doc.ID, "alias": alias, "existing_type": existing.Type, "extracted_type": extractedType})
 			}
 			mergeExtractedInto(existing, extracted)
 			appendEntitySource(existing, extracted, doc)
+			wiki.RaiseEntityStatus(existing, targetStatus)
 			if err := orm.Update(ctx, existing); err != nil {
 				return nil, false, err
 			}
@@ -523,12 +535,6 @@ func resolveOrCreateEntity(ctx *orm.Context, extracted *extractedEntity, doc *co
 	}
 	entityType := canonicalizeEntityType(extractedType, allowedTypes, schema)
 
-	status := core.WikiEntityProposed // human review required (D1)
-	// auto-approve KB: new extractions publish directly — the opt-in
-	// per-KB toggle replaces the review gate for this source
-	if wiki.KBAutoApprove(ctx, kbID) {
-		status = core.WikiEntityPublished
-	}
 	entity := &core.WikiEntity{
 		// the KB scope is the whole point: without it the entity pool is
 		// orphaned (kb_id-less rows no KB-scoped query can ever see) —
@@ -540,7 +546,7 @@ func resolveOrCreateEntity(ctx *orm.Context, extracted *extractedEntity, doc *co
 		Aliases:     normalizeAliases(extracted.Aliases),
 		Properties:  extracted.Properties,
 		Description: strings.TrimSpace(extracted.Summary),
-		Status:      status,
+		Status:      targetStatus,
 		Sources:     []core.WikiSourceReference{documentSourceRef(doc, extracted.Evidence)},
 	}
 	if schema != nil {
@@ -933,8 +939,10 @@ func buildExtractionPrompt(material string, config *Config, schema *wiki.Ontolog
 			"Requirements:\n"+
 			"- Return ONLY a valid JSON object, no markdown fences\n"+
 			"- Extract at most %d entities, only clearly mentioned ones\n"+
-			"- An entity MUST be a proper noun naming a specific thing (a product, organization, person, named document, named feature/mechanism). Skip generic nouns, verbs, adjectives\n"+
-			"- Do NOT extract: configuration keys or parameter names (e.g. \"include_private_book\", \"max_retries\"), UI labels or menu items, HTTP/API field names, file paths, code identifiers, error messages, plural/common words (e.g. \"name\", \"source\", \"config\", \"share\", \"payload\")\n"+
+			"- An entity MUST be a proper noun naming a specific, independently identifiable thing (a product, organization, person, named document, named feature/mechanism). Skip generic nouns, verbs, adjectives\n"+
+			"- Do NOT extract: configuration keys AND their literal values (a datasource/connector instance name such as \"My Hugo Site\" is a config value, not an entity), UI labels or menu items, HTTP/API field names and URL endpoints/paths (e.g. \"/query/_suggest\"), file paths and bare filenames, the document's own title and section headings (a \"Title: X\" or \"# X\" line names the page itself, not a knowledge entity), code identifiers, error messages, plural/common words (e.g. \"name\", \"source\", \"config\", \"share\", \"payload\")\n"+
+			"- \"product\" is reserved for independently shipped software products or services with their own identity and lifecycle (e.g. Coco AI, Salesforce Connector, Box API, Jira Cloud). Do NOT classify as product — skip entirely unless it is the document's actual subject: LLM/embedding model names (deepseek-r1, text-embedding-3-small), runtime dependencies & CLI tools (Chromium, LibreOffice, poppler-utils, Nginx), API endpoints, docker image names (infinilabs/coco:0.9.0)\n"+
+			"- \"organization\" is for companies, vendors and institutions (e.g. INFINI Labs, Atlassian, MongoDB Inc., GitLab Inc.). A name that is BOTH a company and its same-named software (e.g. MongoDB, Neo4j, GitLab, GitHub) DEFAULTS to \"product\" when the document discusses the software/system/connector being integrated or operated. Only use \"organization\" when the text EXPLICITLY refers to the company/vendor itself (e.g. \"Neo4j Inc.\", \"the company\", \"the vendor\", \"developed/maintains/maintained by\", corporate or legal context)\n"+
 			"- When unsure whether something is a nameable entity or just common wording, skip it — a smaller high-precision pool beats a large noisy one\n"+
 			"- Use one of the allowed entity types for \"type\"\n"+
 			"- \"aliases\": alternate names/s spellings found in the text (may be empty)\n"+
