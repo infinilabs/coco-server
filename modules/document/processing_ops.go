@@ -80,8 +80,39 @@ func (h *APIHandler) processingOverviewHandler(w http.ResponseWriter, req *http.
 		})
 	}
 
+	// in-flight: documents the latest collect run pushed into the enrich
+	// queue that have not reached a terminal status yet. Connector sources
+	// never persist the indexing intermediate state — they only land in the
+	// document index once enrichment finishes — so the status distribution
+	// alone reads 0 while the enrich queue is busy (progress bar pinned
+	// green). This closes that gap from the sync-run journal's Documents
+	// counter (RecordSyncBatch bumps it per collected document, before the
+	// skip gate, so a fingerprint-skipped doc — already completed — cancels
+	// out of the subtraction naturally).
+	//
+	// The estimate is only valid while the run is ACTIVE: a running collect
+	// has documents streaming in ahead of the enrich queue; a just-finished
+	// run may still be draining its enrich backlog. Once the run is long
+	// finished and its enrich queue empty, the collected−terminal gap is a
+	// permanent residue (dedup, empty-drop, silent enrich loss) — the count
+	// never equals the landed rows — and must read 0, not a phantom "queued"
+	// that can never drain (e.g. a manual-source run recorded 36 collected
+	// but only 35 landed, forever showing "queued 1").
+	inFlight := int64(0)
+	if datasource != "" {
+		if run := activeSyncRun(datasource); run != nil {
+			if collected := int64(run.Documents); collected > 0 {
+				done := statuses["completed"].(int64) + statuses["failed"].(int64) + statuses["indexing"].(int64)
+				if collected > done {
+					inFlight = collected - done
+				}
+			}
+		}
+	}
+
 	h.WriteOKJSON(w, util.MapStr{
 		"statuses":   statuses,
+		"in_flight":  inFlight,
 		"failed":     failedList,
 		"failed_top": len(failedList),
 		"live":       liveIngestionSignals(ctx),
@@ -116,6 +147,38 @@ func queueDepth(name string) (depth int64) {
 		return 0
 	}
 	return queue.Depth(cfg)
+}
+
+// inFlightWindow is how long after a run records its finish we still credit
+// its collected−terminal gap as genuinely in-flight. Enrichment drains
+// asynchronously after the collect pipeline ends, so a just-finished run can
+// legitimately still have documents working through the queue. Past this
+// window the queue has drained and any remaining gap is residue, not work.
+const inFlightWindow = 2 * time.Hour
+
+// activeSyncRun returns the journal run only when its in-flight estimate is
+// meaningful — running, or finished within inFlightWindow (enrich backlog
+// still draining). A long-finished run returns nil so the overview does not
+// pin a phantom "queued" count from a permanent collected-vs-landed residue.
+func activeSyncRun(datasource string) (run *connectorcommon.SyncRun) {
+	defer func() {
+		if recover() != nil {
+			run = nil
+		}
+	}()
+	r, err := connectorcommon.ReadSyncRun(datasource)
+	if err != nil || r == nil {
+		return nil
+	}
+	switch r.State {
+	case connectorcommon.SyncRunRunning:
+		return r
+	case connectorcommon.SyncRunCompleted:
+		if r.FinishedAt > 0 && time.Since(time.UnixMilli(r.FinishedAt)) < inFlightWindow {
+			return r
+		}
+	}
+	return nil
 }
 
 // oldestIndexingUpdated returns the `updated` stamp of the earliest indexing
@@ -317,18 +380,56 @@ func (h *APIHandler) syncStatusHandler(w http.ResponseWriter, req *http.Request,
 		// kept verbatim until the next run supersedes it)
 		if run, rerr := connectorcommon.ReadSyncRun(ds.ID); rerr == nil && run != nil {
 			item["run"] = util.MapStr{
-				"run_id":     run.RunID,
-				"state":      run.State,
-				"started_at": run.StartedAt,
-				"updated_at": run.UpdatedAt,
-				"batches":    run.Batches,
-				"documents":  run.Documents,
-				"stale":      connectorcommon.SyncRunStale(run, syncRunStaleAfter),
+				"run_id":      run.RunID,
+				"state":       run.State,
+				"started_at":  run.StartedAt,
+				"updated_at":  run.UpdatedAt,
+				"finished_at": run.FinishedAt,
+				"batches":     run.Batches,
+				"documents":   run.Documents,
+				"stale":       connectorcommon.SyncRunStale(run, syncRunStaleAfter),
+				"reconcile":   run.Reconcile,
 			}
 		}
 		items = append(items, item)
 	}
 	h.WriteOKJSON(w, util.MapStr{"items": items, "total": len(items)})
+}
+
+// markDeletedAtSourceHandler is the human confirmation path for a withheld
+// mass-deletion: POST /datasource/:id/_reconcile/mark_deleted. It reads the
+// pending missing document IDs from the last reconcile journal record and
+// marks them source_deleted. Only the mass-deletion withhold carries a
+// missing set (empty-source skips reconciliation entirely, and the normal
+// path marks immediately), so anything else is a no-op/conflict.
+func (h *APIHandler) markDeletedAtSourceHandler(w http.ResponseWriter, req *http.Request, ps httprouter.Params) {
+	dsID := ps.ByName("id")
+	if dsID == "" {
+		h.WriteError(w, "missing datasource id", http.StatusBadRequest)
+		return
+	}
+
+	run, err := connectorcommon.ReadSyncRun(dsID)
+	if err != nil || run == nil || run.Reconcile == nil {
+		h.WriteError(w, "no deletion reconciliation recorded for this datasource", http.StatusNotFound)
+		return
+	}
+	if run.Reconcile.Warning != connectorcommon.ReconcileWarningMassDeletion {
+		h.WriteError(w, "no withheld mass-deletion to confirm", http.StatusConflict)
+		return
+	}
+	if len(run.Reconcile.MissingIDs) == 0 {
+		h.WriteError(w, "no pending missing documents", http.StatusConflict)
+		return
+	}
+
+	requested := len(run.Reconcile.MissingIDs)
+	marked, err := connectorcommon.MarkDeletedAtSource(dsID, run.Reconcile.MissingIDs)
+	if err != nil {
+		h.WriteError(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	h.WriteOKJSON(w, util.MapStr{"marked": marked, "requested": requested})
 }
 
 // syncRunStaleAfter is the crash-evidence window: a running record

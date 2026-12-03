@@ -126,6 +126,7 @@ func init() {
 	api.HandleUIMethod(api.POST, "/search/security-engine/sync", handler.engineSecuritySyncHandler, api.RequirePermission(searchOpsPermission))
 	api.HandleUIMethod(api.POST, "/document/_retry_failed", handler.retryFailedHandler, api.RequirePermission(updatePermission))
 	api.HandleUIMethod(api.GET, "/datasource/_sync_status", handler.syncStatusHandler, api.RequirePermission(searchOpsPermission))
+	api.HandleUIMethod(api.POST, "/datasource/:id/_reconcile/mark_deleted", handler.markDeletedAtSourceHandler, api.RequirePermission(updatePermission))
 	//engine AI curation: read back the managed pipelines and their drift, and
 	//push the current config to the engine on demand
 	api.HandleUIMethod(api.GET, "/search/engine-ai", handler.engineAIStatus, api.RequirePermission(searchStudioPermission))

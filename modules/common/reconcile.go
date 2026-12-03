@@ -63,10 +63,28 @@ func ShouldReconcile(ds *core.DataSource) bool {
 // source_deleted flag; previously flagged documents that reappeared get
 // it cleared. Returns (seenCount, markedCount, clearedCount).
 func ReconcileDeletedDocs(ds *core.DataSource, seenIDs map[string]struct{}) (seenCount, markedCount, clearedCount int) {
+	// ReconcileResult is persisted to the sync-run journal on every exit
+	// path so the UI can surface the safety-rail fires (empty source /
+	// mass-deletion withhold) instead of the reconciliation being a silent
+	// log-only affair.
+	result := &ReconcileResult{At: time.Now().UnixMilli()}
+	if ds != nil {
+		defer func() { writeReconcileResult(ds.ID, result) }()
+	}
+
 	if ds == nil || len(seenIDs) == 0 {
-		return 0, 0, 0 // empty source protection: nothing observed, nothing to judge
+		// Empty source: the connector observed nothing. This is ambiguous —
+		// it can mean the source was genuinely emptied OR an API failure /
+		// permission error / connector glitch. We never tombstone on empty,
+		// but we surface the observation so a human can decide.
+		result.Warning = ReconcileWarningEmptySource
+		if ds != nil {
+			log.Warnf("reconcile: datasource [%s(%s)] observed an empty source — possible API failure, permission error or connector glitch (or a real full deletion); no tombstones written", ds.Name, ds.ID)
+		}
+		return 0, 0, 0
 	}
 	seenCount = len(seenIDs)
+	result.Seen = seenCount
 
 	// id → currently tombstoned; presence in the map = presence in engine
 	marked, err := listEngineDocMarks(ds.ID)
@@ -75,18 +93,23 @@ func ReconcileDeletedDocs(ds *core.DataSource, seenIDs map[string]struct{}) (see
 		return seenCount, 0, 0
 	}
 	engineCount := len(marked)
+	result.Engine = engineCount
 
 	var missing []string
-	for id := range marked {
-		if _, ok := seenIDs[id]; !ok {
+	for id, deleted := range marked {
+		// already-tombstoned docs are a known deletion, not a newly missing
+		// one — skip them so a human-confirmed deletion does not re-trigger
+		// the mass-deletion rail on every subsequent sync
+		if _, ok := seenIDs[id]; !ok && !deleted {
 			missing = append(missing, id)
 		}
 	}
 	missingCount := len(missing)
+	result.Missing = missingCount
 
 	// clear first: reappearance always un-tombstones, even under the cap
-	for id := range marked {
-		if _, seen := seenIDs[id]; seen {
+	for id, deleted := range marked {
+		if _, seen := seenIDs[id]; seen && deleted {
 			doc := core.Document{}
 			doc.ID = id
 			if err := patchDocTombstone(&doc, false); err != nil {
@@ -96,6 +119,7 @@ func ReconcileDeletedDocs(ds *core.DataSource, seenIDs map[string]struct{}) (see
 			clearedCount++
 		}
 	}
+	result.Cleared = clearedCount
 	if clearedCount > 0 {
 		log.Infof("reconcile: datasource [%s(%s)] cleared source_deleted on %d reappeared document(s)", ds.Name, ds.ID, clearedCount)
 	}
@@ -107,6 +131,11 @@ func ReconcileDeletedDocs(ds *core.DataSource, seenIDs map[string]struct{}) (see
 
 	// graduated mass-deletion guard: report only when too much vanished
 	if engineCount > 0 && float64(missingCount)/float64(engineCount) > markRatioCap {
+		result.Warning = ReconcileWarningMassDeletion
+		// retain the full missing set so a human can confirm the deletion
+		// via MarkDeletedAtSource (the normal path marks them immediately,
+		// so this is only ever populated under the withhold rail)
+		result.MissingIDs = missing
 		// cap the ID sample so a mass-deletion event cannot flood the log
 		const sampleCap = 20
 		sample := missing
@@ -129,10 +158,71 @@ func ReconcileDeletedDocs(ds *core.DataSource, seenIDs map[string]struct{}) (see
 		}
 		markedCount++
 	}
+	result.Marked = markedCount
 	log.Infof("reconcile: datasource [%s(%s)] marked %d/%d missing document(s) as source_deleted (source: %d, engine: %d)",
 		ds.Name, ds.ID, markedCount, missingCount, seenCount, engineCount)
 
 	return seenCount, markedCount, clearedCount
+}
+
+// writeReconcileResult persists a reconciliation outcome onto the
+// datasource's sync-run journal (read-modify-write). Reconcile runs
+// asynchronously after CloseSyncRunIfIdle already marked the run completed,
+// so this only attaches the result to the existing record; a missing record
+// (never run / kv failure) is a no-op.
+func writeReconcileResult(datasourceID string, r *ReconcileResult) {
+	run, err := ReadSyncRun(datasourceID)
+	if err != nil || run == nil {
+		return
+	}
+	run.Reconcile = r
+	_ = writeSyncRun(datasourceID, run)
+}
+
+// MarkDeletedAtSource is the human confirmation path for a withheld
+// mass-deletion: it applies source_deleted tombstones to the given document
+// IDs and clears the pending warning on the journal so the UI drops the
+// "confirm" affordance. Returns the number actually marked.
+//
+// It is the deliberate complement to the two safety rails: when the
+// reconciler withholds marking (empty source / mass-deletion), the decision
+// "is this a real deletion or a source outage" belongs to a human. This
+// function is that decision's write path — safe because the tombstone is
+// reversible (reappearance clears it) and idempotent (marking an already
+// marked document is a no-op delta).
+func MarkDeletedAtSource(datasourceID string, docIDs []string) (int, error) {
+	if len(docIDs) == 0 {
+		return 0, nil
+	}
+	now := time.Now().Format(time.RFC3339)
+	marked := 0
+	for _, id := range docIDs {
+		if id == "" {
+			continue
+		}
+		doc := core.Document{}
+		doc.ID = id
+		if err := patchDocTombstone(&doc, true, now); err != nil {
+			log.Warnf("reconcile: failed to mark source_deleted on document [%s]: %v", id, err)
+			continue
+		}
+		marked++
+	}
+
+	// Resolve the withheld warning: the human decision has been made, so the
+	// status surface drops the "confirm" affordance AND the pending-deletion
+	// notice entirely (the success toast already told the user how many were
+	// marked). Marked is intentionally left at 0 — it means "auto-marked this
+	// sync run", and a manual confirmation is not an automatic mark.
+	if run, err := ReadSyncRun(datasourceID); err == nil && run != nil && run.Reconcile != nil {
+		run.Reconcile.Warning = ""
+		run.Reconcile.Missing = 0
+		run.Reconcile.MissingIDs = nil
+		run.Reconcile.Marked = 0
+		run.Reconcile.At = time.Now().UnixMilli()
+		_ = writeSyncRun(datasourceID, run)
+	}
+	return marked, nil
 }
 
 // patchDocTombstone writes the source_deleted delta as a partial update —

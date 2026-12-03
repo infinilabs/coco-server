@@ -47,6 +47,40 @@ type SyncRun struct {
 	Batches    int    `json:"batches"`
 	Documents  int    `json:"documents"`
 	FinishedAt int64  `json:"finished_at,omitempty"`
+
+	// Reconcile carries the outcome of the most recent deletion
+	// reconciliation for this datasource (nil until one has run). It is the
+	// user-facing "what happened at the source" signal: a normal run, an
+	// empty-source observation, or a mass-deletion withhold — see
+	// reconcile.go. Kept on the journal (rather than the datasource) so it
+	// scopes cleanly to a sync run and rolls over naturally.
+	Reconcile *ReconcileResult `json:"reconcile,omitempty"`
+}
+
+// Reconcile warning kinds surfaced by the sync-status UI. Empty string = no
+// warning (normal reconciliation).
+const (
+	ReconcileWarningEmptySource   = "empty_source"   // connector observed zero documents
+	ReconcileWarningMassDeletion  = "mass_deletion"  // missing share exceeded the mark cap, tombstones withheld
+)
+
+// ReconcileResult records one deletion-reconciliation outcome for the
+// sync-status surface. Marked/Cleared are the actions actually applied;
+// Warning tells the UI when a safety rail fired so a human can review.
+type ReconcileResult struct {
+	Seen    int    `json:"seen"`    // documents the connector observed this run
+	Engine  int    `json:"engine"`  // documents the engine holds for this datasource
+	Missing int    `json:"missing"` // engine docs absent from the source listing
+	Marked  int    `json:"marked"`  // source_deleted tombstones written this run
+	Cleared int    `json:"cleared"` // tombstones cleared (documents reappeared)
+	Warning string `json:"warning"` // "" | ReconcileWarningEmptySource | ReconcileWarningMassDeletion
+	At      int64  `json:"at"`      // reconciliation time (unix millis)
+
+	// MissingIDs carries the actual engine doc IDs absent from the source,
+	// populated only when the mass-deletion rail withholds marking. It backs
+	// the human confirmation affordance (mark them as source_deleted on
+	// demand); the normal path marks them immediately so it stays nil.
+	MissingIDs []string `json:"missing_ids,omitempty"`
 }
 
 // MarkSyncRunStarted supersedes any unrecorded previous run and opens a

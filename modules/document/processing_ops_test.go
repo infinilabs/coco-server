@@ -69,6 +69,7 @@ func TestProcessingOverviewCountsAndFailedList(t *testing.T) {
 	assert.Equal(t, float64(1), statuses["indexing"])
 	assert.Equal(t, float64(2), statuses["failed"])
 	assert.Equal(t, float64(1), statuses["legacy"], "unstamped docs count as legacy, not silently dropped")
+	assert.Equal(t, float64(0), out["in_flight"], "kv-less test env degrades in_flight to 0 without panicking")
 
 	failed := out["failed"].([]interface{})
 	require.Len(t, failed, 2)
