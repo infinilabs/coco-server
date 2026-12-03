@@ -277,6 +277,9 @@ func (h *APIHandler) getDocRawContent(w http.ResponseWriter, req *http.Request, 
 				log.Error(fmt.Sprintf("failed to get S3 object: %v, %v, %v, %v", cfg.Bucket, objectKey, id, err), http.StatusInternalServerError)
 				// Check if it's a 404
 				if minio.ToErrorResponse(err).Code == "NoSuchKey" {
+					if h.fallbackToCapturedContent(w, req, &obj, filepath.Base(objectKey)) {
+						return
+					}
 					h.WriteJSON(w, util.MapStr{
 						"_id":   id,
 						"found": false,
@@ -301,6 +304,13 @@ func (h *APIHandler) getDocRawContent(w http.ResponseWriter, req *http.Request, 
 			file, err := os.Open(fileLocalPath)
 			if err != nil {
 				if os.IsNotExist(err) {
+					// The source file is gone (e.g. the local file backing a
+					// local_fs datasource was deleted). Fall back to the
+					// already-ingested body rather than a bare 404 — the
+					// captured text is a strictly better preview.
+					if h.fallbackToCapturedContent(w, req, &obj, filepath.Base(fileLocalPath)) {
+						return
+					}
 					h.WriteJSON(w, util.MapStr{
 						"_id":   id,
 						"found": false,
@@ -365,6 +375,38 @@ func (h *APIHandler) getDocRawContent(w http.ResponseWriter, req *http.Request, 
 			"url": obj.URL,
 		}, http.StatusOK)
 	}
+}
+
+// fallbackToCapturedContent streams the already-ingested document body as the
+// raw-content response when the source file behind the URL has gone missing
+// (e.g. the local file backing a local_fs datasource was deleted, or an S3
+// object was removed after ingestion). For text/markdown sources the captured
+// body is the full text; for richer formats it is the extracted text, which is
+// still a strictly better preview than a bare 404. Reports false when there is
+// no captured body to fall back to, so the caller can proceed with its 404.
+func (h *APIHandler) fallbackToCapturedContent(w http.ResponseWriter, req *http.Request, obj *core.Document, hint string) bool {
+	body := strings.TrimSpace(obj.Content)
+	if body == "" {
+		return false
+	}
+
+	contentType := "text/plain; charset=utf-8"
+	if ctype, _ := obj.Metadata["content_type"].(string); ctype == "markdown" {
+		contentType = "text/markdown; charset=utf-8"
+	}
+
+	name := hint
+	if name == "" {
+		name = filepath.Base(obj.URL)
+	}
+	if name == "" || name == "." || name == "/" {
+		name = obj.Title
+	}
+
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Content-Disposition", "inline; filename=\""+name+"\"")
+	_, _ = io.WriteString(w, body)
+	return true
 }
 
 func (h *APIHandler) updateDoc(w http.ResponseWriter, req *http.Request, ps httprouter.Params) {
