@@ -8,6 +8,7 @@ import (
 	"fmt"
 	log "github.com/cihub/seelog"
 	"infini.sh/coco/core"
+	"infini.sh/coco/modules/common/fingerprint"
 	cmn "infini.sh/coco/plugins/connectors/common"
 	"infini.sh/framework/core/config"
 	"infini.sh/framework/core/errors"
@@ -89,7 +90,7 @@ func (processor *Processor) Fetch(ctx *pipeline.Context, connector *core.Connect
 				}
 
 				if v.Updated != "" {
-					doc.Created = ParseTimestamp(v.Updated)
+					doc.Updated = ParseTimestamp(v.Updated)
 				}
 				doc.System = datasource.System
 				doc.Type = "web_page"
@@ -108,6 +109,13 @@ func (processor *Processor) Fetch(ctx *pipeline.Context, connector *core.Connect
 				doc.URL = v2
 				log.Debugf("save document: %d: %+v %v", i+1, doc.Title, doc.URL)
 				doc.ID = util.MD5digest(fmt.Sprintf("%v-%v-%v", connector.ID, datasource.ID, doc.URL))
+				// collect-time change detector: stamp the source-side signal so
+				// the sync skip gate (BatchCollect) drops unchanged documents
+				// instead of re-enriching the whole feed every run. v.Updated is
+				// the only mutation signal in the Hugo JSON feed; an empty value
+				// yields an empty fingerprint and falls back to always re-enrich
+				// (safe, never loses an update).
+				doc.SourceFingerprint = fingerprint.SourceMeta("hugo", v.Updated)
 
 				outputDocs = append(outputDocs, doc)
 			}
