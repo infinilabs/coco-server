@@ -124,6 +124,10 @@ const permission = {
   'coco#store:extensions/search': 'Search Extensions',
   'coco#store:extensions/reindex': 'Reindex Extensions',
 
+  'clashx:proxy': 'Proxy',
+  'generic#clashx:proxy/read': 'Read Proxy',
+  'generic#clashx:proxy/update': 'Update Proxy',
+
   // ⚙️ System
   system: 'System',
   'coco#system/read': 'Read System Config',
@@ -210,6 +214,12 @@ const permission = {
   'generic#security:auth:api-token/update': 'Update API Token',
   'generic#security:auth:api-token/delete': 'Delete API Token',
   'generic#security:auth:api-token/search': 'Search API Token',
+
+  'security:team': 'Team',
+  'generic#security:team/create': 'Create Team',
+  'generic#security:team/read': 'Read Team',
+  'generic#security:team/update': 'Update Team',
+  'generic#security:team/delete': 'Delete Team',
 
   'license': 'License',
   'generic#license/info': 'View License Info',

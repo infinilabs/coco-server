@@ -40,7 +40,8 @@ const RESOURCE_GROUPS: Array<{ key: string; resources: string[] }> = [
       'skill',
       'memory',
       'rsa',
-      'store:extensions'
+      'store:extensions',
+      'clashx:proxy'
     ]
   },
   {
@@ -71,6 +72,7 @@ const RESOURCE_GROUPS: Array<{ key: string; resources: string[] }> = [
       'security:permission',
       'security:principal',
       'security:auth:api-token',
+      'security:team',
       'sharing'
     ]
   },

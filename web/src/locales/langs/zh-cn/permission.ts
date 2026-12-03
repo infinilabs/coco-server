@@ -124,6 +124,10 @@ const permission = {
   'coco#store:extensions/search': '搜索扩展',
   'coco#store:extensions/reindex': '重新索引扩展',
 
+  'clashx:proxy': '网络代理',
+  'generic#clashx:proxy/read': '读取网络代理',
+  'generic#clashx:proxy/update': '更新网络代理',
+
   // ⚙️ 系统
   system: '系统',
   'coco#system/read': '读取系统配置',
@@ -210,6 +214,12 @@ const permission = {
   'generic#security:auth:api-token/update': '更新 API Token',
   'generic#security:auth:api-token/delete': '删除 API Token',
   'generic#security:auth:api-token/search': '搜索 API Token',
+
+  'security:team': '团队',
+  'generic#security:team/create': '创建团队',
+  'generic#security:team/read': '读取团队',
+  'generic#security:team/update': '更新团队',
+  'generic#security:team/delete': '删除团队',
 
   'license': '授权',
   'generic#license/info': '查看授权信息',
