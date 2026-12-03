@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sync"
 
+	log "github.com/cihub/seelog"
 	"infini.sh/coco/core"
 	httprouter "infini.sh/framework/core/api/router"
 	"infini.sh/framework/core/elastic"
@@ -215,4 +216,69 @@ func stringArrayToMap(arr []string) map[string]struct{} {
 		ret[v] = struct{}{}
 	}
 	return ret
+}
+
+// RemoveDatasourceFromIntegrations strips a deleted datasource ID from every
+// integration's search-module datasource whitelist. A dangling ID left here
+// makes BuildDatasourceFilter resolve the search scope to an empty
+// intersection and silently empties the document search route, so datasource
+// deletion must reconcile these back-references.
+func RemoveDatasourceFromIntegrations(datasourceID string) {
+	if datasourceID == "" {
+		return
+	}
+
+	ctx := orm.NewContext()
+	ctx.DirectAccess()
+	orm.WithModel(ctx, &core.Integration{})
+
+	integrations := []core.Integration{}
+	// SearchV2WithResultItemMapper returns (error, *orm.SimpleResult) — the
+	// error is the FIRST value; the second is the parsed result payload, not
+	// an error. Reversing them made the scan "fail" on every successful call.
+	if err, _ := elastic.SearchV2WithResultItemMapper(ctx, &integrations, orm.NewQuery().Size(1000), nil); err != nil {
+		log.Warnf("integration: failed to scan integrations while removing datasource [%s]: %v", datasourceID, err)
+		return
+	}
+
+	for _, it := range integrations {
+		ds := it.EnabledModule.Search.Datasource
+		if len(ds) == 0 {
+			continue
+		}
+
+		filtered := make([]string, 0, len(ds))
+		changed := false
+		for _, id := range ds {
+			if id == datasourceID {
+				changed = true
+				continue
+			}
+			filtered = append(filtered, id)
+		}
+		if !changed {
+			continue
+		}
+
+		obj := core.Integration{}
+		obj.ID = it.ID
+
+		updCtx := orm.NewContext()
+		updCtx.DirectAccess()
+		orm.WithModel(updCtx, &core.Integration{})
+		updCtx.Refresh = orm.WaitForRefresh
+
+		delta := util.MapStr{
+			"enabled_module": util.MapStr{
+				"search": util.MapStr{
+					"datasource": filtered,
+				},
+			},
+		}
+		if err := orm.UpdatePartialFields(updCtx, &obj, delta); err != nil {
+			log.Warnf("integration: failed to clean datasource [%s] from integration [%s]: %v", datasourceID, it.ID, err)
+			continue
+		}
+		log.Infof("integration: removed deleted datasource [%s] from integration [%s] search whitelist", datasourceID, it.ID)
+	}
 }

@@ -225,7 +225,10 @@ func pipelineTikaOverrides(parent context.Context) []tikaPipelineOverride {
 	orm.WithModel(ctx, &pipeline.PipelineConfigV2{})
 
 	configs := []pipeline.PipelineConfigV2{}
-	if _, err := elastic.SearchV2WithResultItemMapper(ctx, &configs, orm.NewQuery().Size(1000), nil); err != nil {
+	// SearchV2WithResultItemMapper returns (error, *orm.SimpleResult); the
+	// error is the first value. Reversed, the scan "fails" every time and
+	// tika overrides never surface in the environment check.
+	if err, _ := elastic.SearchV2WithResultItemMapper(ctx, &configs, orm.NewQuery().Size(1000), nil); err != nil {
 		log.Warnf("environment check: failed to list pipelines for tika overrides: %v", err)
 		return nil
 	}

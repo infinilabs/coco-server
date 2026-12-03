@@ -174,6 +174,14 @@ func (p *ProcessDocumentsProcessor) processMessage(msg queue.Message) error {
 	ds.ID = doc.Source.ID
 	exists, err := orm.GetV2(ormCtx, &ds)
 	if err != nil || !exists {
+		// A datasource that was deliberately deleted must not have its
+		// in-flight documents passed through: they would be indexed back
+		// into the engine and orphaned with a dangling source.id (the
+		// delete-then-pipeline race). Drop them instead of re-indexing.
+		if common.IsDatasourceDeleted(doc.Source.ID) {
+			log.Infof("processor [%s] dropping document [%s] of deleted datasource [%s]", p.Name(), doc.Title, doc.Source.ID)
+			return nil
+		}
 		log.Debugf("processor [%s] datasource [%s] not found (err=%v), passing through", p.Name(), doc.Source.ID, err)
 		return p.pushPassthrough(msg.Data, "datasource-not-found")
 	}

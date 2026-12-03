@@ -11,6 +11,7 @@ import (
 	"infini.sh/coco/core"
 	"infini.sh/coco/modules/common"
 	"infini.sh/coco/modules/document"
+	"infini.sh/coco/modules/integration"
 	httprouter "infini.sh/framework/core/api/router"
 	"infini.sh/framework/core/elastic"
 	"infini.sh/framework/core/orm"
@@ -135,6 +136,11 @@ func (h *APIHandler) deleteDatasource(w http.ResponseWriter, req *http.Request, 
 		h.WriteError(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+
+	// reconcile back-references: a datasource ID left dangling in any
+	// integration's search whitelist empties the document search route.
+	integration.RemoveDatasourceFromIntegrations(id)
+
 	h.WriteDeletedOKJSON(w, obj.ID)
 }
 
