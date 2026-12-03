@@ -45,3 +45,20 @@ func TestCitedDocNames(t *testing.T) {
 	assert.Equal(t, []string{"PostgreSQL", "Jira", "Neo4j"}, citedDocNames(body))
 	assert.Empty(t, citedDocNames("no citations here"))
 }
+
+// unwrapping a wikilink must drop the type namespace, not keep the raw
+// `type:name` inner text — a kept prefix doubles on re-link into
+// `type:[[type:name]]` (the corruption observed in stored content).
+func TestUnwrapWikilinks(t *testing.T) {
+	assert.Equal(t, "INFINI Labs", unwrapWikilinks("[[organization:INFINI Labs]]"))
+	assert.Equal(t, "Neo4j", unwrapWikilinks("[[product:Neo4j]]"))
+	assert.Equal(t, "Pizza Engine", unwrapWikilinks("[[Pizza Engine]]"))
+	assert.Equal(t, "see INFINI Labs and Neo4j", unwrapWikilinks("see [[organization:INFINI Labs]] and [[product:Neo4j]]"))
+	// a bare leading-colon link keeps its name (no type to strip)
+	assert.Equal(t, ":odd name", unwrapWikilinks("[[:odd name]]"))
+	// no links: identity
+	assert.Equal(t, "plain prose", unwrapWikilinks("plain prose"))
+	// Coco config `$[[env.VAR]]` is not a wikilink — leave it untouched
+	assert.Equal(t, "$[[env.VAR_NAME]]", unwrapWikilinks("$[[env.VAR_NAME]]"))
+	assert.Equal(t, "see $[[env.VAR_NAME]] and Neo4j", unwrapWikilinks("see $[[env.VAR_NAME]] and [[product:Neo4j]]"))
+}

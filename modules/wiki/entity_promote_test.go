@@ -65,13 +65,15 @@ func TestPromoteTopicEntities(t *testing.T) {
 	ctx.DirectAccess()
 
 	types := map[string]string{"奇华月饼": "product", "美心集团": "organization"}
+	claims := []compileStatement{
+		{DocID: "d1", Claim: "奇华月饼是美心集团旗下的港式月饼品牌，主打低端市场"},
+		{DocID: "d2", Claim: "与美心集团无关的其他主张"},
+	}
 	descs := entityDescriptionsFromStatements(
-		[]string{"美心集团", "奇华月饼", "陈锡培"},
-		[]compileStatement{
-			{DocID: "d1", Claim: "奇华月饼是美心集团旗下的港式月饼品牌，主打低端市场"},
-			{DocID: "d2", Claim: "与美心集团无关的其他主张"},
-		}, "奇华月饼专题摘要")
-	n := promoteTopicEntities(ctx, kb.ID, []string{"美心集团", "奇华月饼", "  ", "陈锡培"}, types, descs)
+		[]string{"美心集团", "奇华月饼", "陈锡培"}, claims, "奇华月饼专题摘要")
+	sources := entitySourcesFromStatements(
+		[]string{"美心集团", "奇华月饼", "陈锡培"}, claims, map[string]string{"d1": "月饼文档", "d2": "其他文档"})
+	n := promoteTopicEntities(ctx, kb.ID, []string{"美心集团", "奇华月饼", "  ", "陈锡培"}, types, descs, sources)
 	// 美心集团 exists (skipped), 奇华月饼 typed product, 陈锡培 untyped → concept
 	assert.Equal(t, 2, n)
 
@@ -83,6 +85,10 @@ func TestPromoteTopicEntities(t *testing.T) {
 	// grounded description: the first claim naming the entity, not the
 	// later unrelated one
 	assert.Equal(t, "奇华月饼是美心集团旗下的港式月饼品牌，主打低端市场", typed.Description)
+	// grounded sources: every claim naming the entity contributes its doc
+	require.Len(t, typed.Sources, 1, "奇华月饼 must carry the naming doc as source")
+	assert.Equal(t, "d1", typed.Sources[0].DocID)
+	assert.Equal(t, "月饼文档", typed.Sources[0].Title)
 
 	// untyped entity fell back to concept (person typing absent in this
 	// test because the map lacks the name — fallback covers LLM misses)
@@ -91,7 +97,7 @@ func TestPromoteTopicEntities(t *testing.T) {
 	assert.Equal(t, "concept", fallback.Type)
 
 	// duplicate guard: re-running the same promotion is a no-op
-	n2 := promoteTopicEntities(ctx, kb.ID, []string{"美心集团", "奇华月饼", "陈锡培"}, types, descs)
+	n2 := promoteTopicEntities(ctx, kb.ID, []string{"美心集团", "奇华月饼", "陈锡培"}, types, descs, sources)
 	assert.Equal(t, 0, n2, "second run must absorb every name")
 
 	// idempotent pool: exactly one row per name
@@ -100,4 +106,24 @@ func TestPromoteTopicEntities(t *testing.T) {
 	pool, _, derr := elastic.DecodeHits[core.WikiEntity](eres)
 	require.NoError(t, derr)
 	assert.Len(t, pool, 3, "pool must stay one-row-per-concept")
+}
+
+// Last-resort guard: a name with neither a naming claim nor a summary
+// fallback must NOT land as a description-less shell. A bare shell would
+// freeze forever (the name guard skips it on every later promote/extract
+// pass) and only clog the governance queue as an unfillable entity_enrich.
+func TestPromoteTopicEntities_SkipsBareShell(t *testing.T) {
+	promoteSetup(t)
+	kb := &core.WikiKnowledgeBase{}
+	kb.ID = "kb-promote-shell"
+	propagationWrite(t, kb)
+
+	ctx := orm.NewContext()
+	ctx.DirectAccess()
+
+	// empty description in the map (the entityDescriptionsFromStatements
+	// result when a name has no claim and the summary fallback is empty)
+	n := promoteTopicEntities(ctx, kb.ID, []string{"无素材概念"}, nil, map[string]string{"无素材概念": ""}, nil)
+	assert.Equal(t, 0, n)
+	assert.Nil(t, findKBEntityByNameOrAlias(ctx, "无素材概念", kb.ID), "bare shell must not be promoted")
 }

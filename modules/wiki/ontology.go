@@ -24,8 +24,15 @@ var wikilinkPattern = regexp.MustCompile(`\[\[([^\[\]]+)\]\]`)
 func parseWikilinks(content string) []core.WikiLinkedPage {
 	seen := map[string]bool{}
 	pages := make([]core.WikiLinkedPage, 0, 8)
-	for _, match := range wikilinkPattern.FindAllStringSubmatch(content, -1) {
-		inner := strings.TrimSpace(match[1])
+	for _, idx := range wikilinkPattern.FindAllStringSubmatchIndex(content, -1) {
+		// Coco config template syntax `$[[env.VAR]]` references an
+		// environment variable, not an entity — a `[[...]]` immediately
+		// preceded by `$` is not a wikilink and must not resolve, else a
+		// config snippet leaks a bogus `env.VAR_NAME` dangling link.
+		if idx[0] > 0 && content[idx[0]-1] == '$' {
+			continue
+		}
+		inner := strings.TrimSpace(content[idx[2]:idx[3]])
 		if inner == "" {
 			continue
 		}

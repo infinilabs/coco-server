@@ -138,7 +138,12 @@ func freshnessSweep(ctx context.Context, llm llms.Model, since time.Time) freshn
 			// material this article would regenerate from against the last
 			// regeneration's fingerprint and skip when identical.
 			docs := mergeArticleDocs(ctx, article, kbChanged)
-			fp := mergedDocsFingerprint(docs)
+			// the fingerprint tracks ONLY the cited corpus (articleCitedDocs),
+			// not the KB's other changed documents — those are extra
+			// regeneration context and must not move the fingerprint, or a
+			// re-stamped `updated` on unchanged cited content would keep
+			// missing the fp stamped at compile time.
+			fp := mergedDocsFingerprint(articleCitedDocs(ctx, article))
 			if fp != "" && fp == readArticleSourceFingerprint(article.ID) {
 				log.Debugf("wiki: freshness skip %q, source material unchanged", article.Title)
 				processed++
@@ -289,12 +294,13 @@ func MatchArticlesToChangedDocs(articles []core.WikiArticle, changed map[string]
 	return out
 }
 
-// mergeArticleDocs assembles the regeneration material: the article's own
-// cited documents plus the changed documents of the KB it lives in.
-func mergeArticleDocs(ctx context.Context, article *core.WikiArticle, kbChanged []core.Document) []core.Document {
+// articleCitedDocs resolves the documents an article cites (its
+// SourceReferences) into their full documents. This is the material the
+// page's content actually derives from — distinct from mergeArticleDocs,
+// which additionally feeds the KB's other changed documents to the
+// regeneration LLM as extra context.
+func articleCitedDocs(ctx context.Context, article *core.WikiArticle) []core.Document {
 	seen := map[string]bool{}
-	docs := make([]core.Document, 0, len(article.Sources)+len(kbChanged))
-
 	ids := make([]string, 0, len(article.Sources))
 	for _, source := range article.Sources {
 		if source.DocID != "" && !seen[source.DocID] {
@@ -302,16 +308,45 @@ func mergeArticleDocs(ctx context.Context, article *core.WikiArticle, kbChanged 
 			ids = append(ids, source.DocID)
 		}
 	}
-	if len(ids) > 0 {
-		ormCtx := orm.NewContextWithParent(ctx)
-		ormCtx.DirectReadAccess()
-		orm.WithModel(ormCtx, &core.Document{})
-		builder := orm.NewQuery().Size(len(ids)).Filter(orm.TermsQuery("id", ids))
-		if res, err := orm.SearchV2(ormCtx, builder); err == nil {
-			if found, _, err := elastic.DecodeHits[core.Document](res); err == nil {
-				docs = append(docs, found...)
-			}
-		}
+	if len(ids) == 0 {
+		return nil
+	}
+	ormCtx := orm.NewContextWithParent(ctx)
+	ormCtx.DirectReadAccess()
+	orm.WithModel(ormCtx, &core.Document{})
+	builder := orm.NewQuery().Size(len(ids)).Filter(orm.TermsQuery("id", ids))
+	res, err := orm.SearchV2(ormCtx, builder)
+	if err != nil {
+		return nil
+	}
+	docs, _, err := elastic.DecodeHits[core.Document](res)
+	if err != nil {
+		return nil
+	}
+	return docs
+}
+
+// stampArticleSourceFingerprint records the fingerprint of the material a
+// page was just compiled/revised from, so the freshness loop can tell a
+// genuinely changed source from a connector re-stamping `updated` on
+// byte-identical content. Compile and revision landings MUST stamp — a
+// freshly compiled page carries no fingerprint, so the first freshness pass
+// after a re-stamp regenerates it needlessly and files stale/conflict noise.
+func stampArticleSourceFingerprint(ctx context.Context, article *core.WikiArticle) {
+	fp := mergedDocsFingerprint(articleCitedDocs(ctx, article))
+	if fp == "" {
+		return
+	}
+	writeArticleSourceFingerprint(article.ID, fp)
+}
+
+// mergeArticleDocs assembles the regeneration material: the article's own
+// cited documents plus the changed documents of the KB it lives in.
+func mergeArticleDocs(ctx context.Context, article *core.WikiArticle, kbChanged []core.Document) []core.Document {
+	seen := map[string]bool{}
+	docs := articleCitedDocs(ctx, article)
+	for _, doc := range docs {
+		seen[doc.ID] = true
 	}
 	for _, doc := range kbChanged {
 		if !seen[doc.ID] {

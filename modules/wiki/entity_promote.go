@@ -6,7 +6,6 @@ import (
 	"infini.sh/coco/core"
 	"infini.sh/framework/core/log"
 	"infini.sh/framework/core/orm"
-	"infini.sh/framework/core/security"
 )
 
 /* entity promotion: the compile pipeline carries key entities as plain
@@ -17,16 +16,18 @@ import (
  * guard (name/alias absorption) are the same machinery the manual create
  * endpoint uses. */
 
-// promoteTopicEntities upserts an article's key entities into the KB's
-// entity pool. Existing entities (name or alias match) are left alone —
-// their wikilink binding already covers the mention; new ones land as
-// proposed with the LLM-typed ontology type (concept fallback) so the
-// governance queue can review and enrich them. descriptions (may be nil)
-// ground a new entity's Description in the topic's own claims — promoted
-// entities used to land description-less and only healed when a later
-// extraction happened to re-hit the name. Per-entity failures log and
-// continue: promotion must never fail the governance apply.
-func promoteTopicEntities(ctx *orm.Context, kbID string, names []string, types map[string]string, descriptions map[string]string) int {
+// promoteTopicEntities folds an article's key entities into the KB's entity
+// pool through the unified EntityUpsert: an existing row (name or alias
+// match) is merged into — description/sources back-fill a legacy bare shell
+// instead of freezing it — while new names land proposed with the LLM-typed
+// ontology type (concept fallback). A name with no grounded description is
+// dropped (DropIfBare) rather than frozen as a bare shell. Per-entity
+// failures log and continue: promotion must never fail the governance apply.
+// `sources` maps each name to the provenance refs that evidence it (see
+// entitySourcesFromStatements) — the extract_entities path records per-
+// document sources, and promotion must too, else a promoted row lands with
+// an empty sources list and reads as "unproven" in the entity health faces.
+func promoteTopicEntities(ctx *orm.Context, kbID string, names []string, types map[string]string, descriptions map[string]string, sources map[string][]core.WikiSourceReference) int {
 	if kbID == "" || len(names) == 0 {
 		return 0
 	}
@@ -36,61 +37,40 @@ func promoteTopicEntities(ctx *orm.Context, kbID string, names []string, types m
 		if name == "" {
 			continue
 		}
-		if findKBEntityByNameOrAlias(ctx, name, kbID) != nil {
-			continue
-		}
 		typ := strings.TrimSpace(types[name])
 		if typ == "" {
 			typ = "concept"
 		}
-		e := &core.WikiEntity{
-			KbID:       kbID,
-			Type:       typ,
-			Name:       name,
-			Status:     core.WikiEntityProposed,
-			Confidence: 0.5,
-			// grounded in the topic's own claims (first statement naming
-			// the entity); extract_entities' merge backfill only writes
-			// into an EMPTY description, so this first-write wins and is
-			// never clobbered by later pipeline summaries
-			Description: strings.TrimSpace(descriptions[name]),
-		}
-		// name-anchored id (same scheme as extract_entities): promotion and
-		// extraction racing on the same name must land on ONE row — generated
-		// ids here let a promote shell and an extraction row coexist as
-		// twins that never self-merge (live data: Deepseek/DeepSeek ×3)
-		e.SetID(core.AnchoredEntityID(kbID, name))
-		if err := applyEntityCreateDefaults(e); err != nil {
-			log.Warnf("wiki entity promotion: defaults [%s]: %v", name, err)
-			continue
-		}
-		if err := validateEntityForKB(ctx, e, kbID); err != nil {
-			// lenient repair flow: undeclared type degrades to concept
-			if !degradeUndeclaredType(e, kbID) {
+		// vocabulary gate: undeclared types degrade to concept (lenient),
+		// the same contract as the manual create endpoint
+		probe := &core.WikiEntity{KbID: kbID, Type: typ, Name: name}
+		if err := validateEntityForKB(ctx, probe, kbID); err != nil {
+			if !degradeUndeclaredType(probe, kbID) {
 				log.Warnf("wiki entity promotion: vocabulary reject [%s/%s]: %v", name, typ, err)
 				continue
 			}
+			typ = probe.Type
 		}
-		cctx := orm.NewContextWithParent(ctx)
-		// apply often runs from the background auto-approve sweep with no
-		// session user: sharing hooks then reject the create ("invalid
-		// user info"). Fall back to a direct write owned by the KB owner
-		// so promoted entities stay visible to sharing-scoped reads.
-		if sessionUser, uerr := security.GetUserFromContext(cctx.Context); uerr != nil || sessionUser == nil {
-			cctx.DirectAccess()
-			if ownerID := kbOwnerID(ctx, kbID); ownerID != "" {
-				e.SetSystemValue(orm.OwnerIDKey, ownerID)
-			}
-		} else {
-			cctx.Set(orm.SharingEnabled, true)
-			cctx.Set(orm.SharingResourceType, entityResource)
-		}
-		cctx.Refresh = orm.WaitForRefresh
-		if err := orm.Create(cctx, e); err != nil {
-			log.Warnf("wiki entity promotion: create [%s/%s]: %v", name, e.Type, err)
+		// unified upsert: identity anchoring + fold-in merge + quality gate.
+		// DropIfBare keeps the old 宁缺毋滥 contract — a name with no grounded
+		// description is dropped rather than frozen as a bare shell.
+		res, err := EntityUpsert(ctx, EntityUpsertInput{
+			KbID:        kbID,
+			Name:        name,
+			Type:        typ,
+			Description: descriptions[name],
+			Sources:     sources[name],
+			Status:      core.WikiEntityProposed,
+			Confidence:  0.5,
+			DropIfBare:  true,
+		})
+		if err != nil {
+			log.Warnf("wiki entity promotion: upsert [%s/%s]: %v", name, typ, err)
 			continue
 		}
-		created++
+		if res != nil && res.Created {
+			created++
+		}
 	}
 	if created > 0 {
 		log.Infof("wiki entity promotion: %d entity(ies) promoted into kb %s", created, kbID)
@@ -117,18 +97,15 @@ func promoteTopicEntities(ctx *orm.Context, kbID string, names []string, types m
 // extract_entities' per-document summary, minus the LLM call: the apply
 // path often runs inside the auto-approve sweep and must stay cheap and
 // deterministic. The first claim naming the entity (case-insensitive)
-// wins; names no claim mentions fall back to the topic's own summary, so
-// promotion never lands a bare shell (live data: 4 promoted entities with
-// no description at all, invisible to the description-bearing search
-// route until a later extraction happened to re-hit the name).
+// wins; names no claim mentions fall back to the topic's own summary. A
+// name with neither (no naming claim AND an empty summary) is left empty —
+// promoteTopicEntities then drops it (last-resort guard) rather than
+// landing a bare shell.
 func entityDescriptionsFromStatements(names []string, statements []compileStatement, fallback string) map[string]string {
 	if len(names) == 0 {
 		return nil
 	}
 	fallback = strings.TrimSpace(fallback)
-	if r := []rune(fallback); len(r) > 160 {
-		fallback = string(r[:160]) + "…"
-	}
 	desc := make(map[string]string, len(names))
 	for _, name := range names {
 		n := strings.TrimSpace(name)
@@ -140,9 +117,6 @@ func entityDescriptionsFromStatements(names []string, statements []compileStatem
 			claim := strings.TrimSpace(st.Claim)
 			if claim == "" || !strings.Contains(strings.ToLower(claim), lower) {
 				continue
-			}
-			if r := []rune(claim); len(r) > 160 {
-				claim = string(r[:160]) + "…"
 			}
 			desc[n] = claim
 			break
@@ -156,6 +130,49 @@ func entityDescriptionsFromStatements(names []string, statements []compileStatem
 		}
 	}
 	return desc
+}
+
+// entitySourcesFromStatements grounds each promoted entity's provenance in
+// the statements that name it — the companion of
+// entityDescriptionsFromStatements. Every claim naming the entity (case-
+// insensitive) contributes its source document as a source reference, so a
+// promoted entity traces back to the exact documents evidencing it, matching
+// the extract_entities path's per-document sources. Sources dedup by DocID;
+// statements with an empty DocID are skipped. A name no claim mentions (only
+// a summary fallback grounds its description) yields no sources — that is
+// the honest outcome: no statement evidences it by name.
+func entitySourcesFromStatements(names []string, statements []compileStatement, docTitles map[string]string) map[string][]core.WikiSourceReference {
+	if len(names) == 0 || len(statements) == 0 {
+		return nil
+	}
+	sources := make(map[string][]core.WikiSourceReference, len(names))
+	for _, name := range names {
+		n := strings.TrimSpace(name)
+		if n == "" || sources[n] != nil {
+			continue
+		}
+		lower := strings.ToLower(n)
+		seen := map[string]bool{}
+		var refs []core.WikiSourceReference
+		for _, st := range statements {
+			if st.DocID == "" || seen[st.DocID] {
+				continue
+			}
+			if !strings.Contains(strings.ToLower(st.Claim), lower) {
+				continue
+			}
+			seen[st.DocID] = true
+			refs = append(refs, core.WikiSourceReference{
+				DocID:   st.DocID,
+				Title:   docTitles[st.DocID],
+				Excerpt: st.Excerpt,
+			})
+		}
+		if len(refs) > 0 {
+			sources[n] = refs
+		}
+	}
+	return sources
 }
 
 // kbOwnerID reads the KB's system owner so background-promoted entities

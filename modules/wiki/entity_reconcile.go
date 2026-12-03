@@ -28,6 +28,28 @@ import (
 
 const reconcileScanSize = 1000
 
+// normalizeEntityName collapses cosmetic name variants so identity matching
+// survives spacing/casing/hyphen/underscore/slash differences:
+// "INFINI Labs" vs "infinilabs" → "infinilabs"; "Coco Server" vs
+// "Coco-Server" → "cocoserver". Deliberately conservative: it does NOT fold
+// abbreviations or full/partial name pairs ("Coco" ≠ "Coco AI" ≠ "Coco
+// Server") — those are semantic decisions, not cosmetic variants, and
+// auto-merging them would collapse genuinely distinct entities.
+func normalizeEntityName(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		switch r {
+		case ' ', '-', '_', '/', '\t':
+			// drop cosmetic separators
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
 // ReconcileEntityTwins merges kb-less same-name entity rows into the
 // kb-scoped rows of the given KB. The kb-scoped row always survives
 // (articles' wikilinks cite it); the twin contributes aliases, sources,
@@ -64,11 +86,11 @@ func ReconcileEntityTwins(ctx *orm.Context, kbID string) (int, error) {
 	byName := map[string][]*core.WikiEntity{}
 	for i := range kbless {
 		e := &kbless[i]
-		byName[strings.ToLower(e.Name)] = append(byName[strings.ToLower(e.Name)], e)
+		byName[normalizeEntityName(e.Name)] = append(byName[normalizeEntityName(e.Name)], e)
 		for _, a := range e.Aliases {
-			a = strings.ToLower(strings.TrimSpace(a))
+			a = strings.TrimSpace(a)
 			if a != "" {
-				byName[a] = append(byName[a], e)
+				byName[normalizeEntityName(a)] = append(byName[normalizeEntityName(a)], e)
 			}
 		}
 	}
@@ -77,9 +99,9 @@ func ReconcileEntityTwins(ctx *orm.Context, kbID string) (int, error) {
 	absorbedIDs := map[string]string{} // twin id -> surviving kb row id
 	for i := range kbRows {
 		canonical := &kbRows[i]
-		twins := byName[strings.ToLower(canonical.Name)]
+		twins := byName[normalizeEntityName(canonical.Name)]
 		for _, a := range canonical.Aliases {
-			twins = append(twins, byName[strings.ToLower(strings.TrimSpace(a))]...)
+			twins = append(twins, byName[normalizeEntityName(strings.TrimSpace(a))]...)
 		}
 		twins = dedupeTwins(twins, canonical.ID)
 		if len(twins) == 0 {

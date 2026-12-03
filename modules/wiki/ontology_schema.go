@@ -245,22 +245,43 @@ func loadOntologySchema(ctx context.Context, scope string) *OntologySchemaDoc {
 	builder := orm.NewQuery().Size(1).Filter(orm.TermQuery("scope", scope))
 	res, err := orm.SearchV2(ormCtx, builder)
 	if err != nil {
+		log.Warnf("[ontology-schema] SearchV2 failed for scope %q: %v", scope, err)
 		return nil
 	}
 	docs, _, err := elastic.DecodeHits[core.WikiOntologySchema](res)
-	if err != nil || len(docs) == 0 || docs[0].Schema == nil {
+	if err != nil {
+		log.Warnf("[ontology-schema] DecodeHits failed for scope %q: %v", scope, err)
+		return nil
+	}
+	if len(docs) == 0 {
+		if scope == ontologyTenantScope {
+			log.Warnf("[ontology-schema] tenant schema missing (scope %q)", scope)
+		} else {
+			log.Debugf("[ontology-schema] no schema doc for scope %q (falling back to tenant)", scope)
+		}
+		return nil
+	}
+	if docs[0].Schema == nil {
+		log.Warnf("[ontology-schema] schema doc for scope %q has nil Schema field", scope)
 		return nil
 	}
 	raw, err := util.ToJSONBytes(docs[0].Schema)
 	if err != nil {
+		log.Warnf("[ontology-schema] ToJSONBytes failed for scope %q: %v", scope, err)
 		return nil
 	}
 	var doc OntologySchemaDoc
 	// a rules-only schema (no entity types) is still a schema: the compile
 	// rules are meaningful on their own
-	if err := util.FromJSONBytes(raw, &doc); err != nil || (len(doc.EntityTypes) == 0 && doc.Rules == nil) {
+	if err := util.FromJSONBytes(raw, &doc); err != nil {
+		log.Warnf("[ontology-schema] FromJSONBytes failed for scope %q: %v", scope, err)
 		return nil
 	}
+	if len(doc.EntityTypes) == 0 && doc.Rules == nil {
+		log.Warnf("[ontology-schema] empty schema (no entity_types, no rules) for scope %q", scope)
+		return nil
+	}
+	log.Debugf("[ontology-schema] loaded scope %q with %d entity types", scope, len(doc.EntityTypes))
 	doc.Rules = doc.Rules.Normalized()
 	return &doc
 }
@@ -498,6 +519,7 @@ func defaultOntologySchema() *OntologySchemaDoc {
 					{Name: "has_employee", Label: "成员", TargetType: "person", Inverse: "works_for"},
 					{Name: "part_of", Label: "隶属于", TargetType: "organization", Cardinality: ontologyCardinalityOne, Inverse: "has_part"},
 					{Name: "has_part", Label: "下级组织", TargetType: "organization", Inverse: "part_of"},
+					{Name: "makes", Label: "生产", TargetType: "product", Inverse: "made_by"},
 				},
 			},
 			{
@@ -509,7 +531,6 @@ func defaultOntologySchema() *OntologySchemaDoc {
 				},
 				Relations: []OntologyRelationDef{
 					{Name: "made_by", Label: "生产方", TargetType: "organization", Cardinality: ontologyCardinalityOne, Inverse: "makes"},
-					{Name: "makes", Label: "生产", TargetType: "product", Inverse: "made_by"},
 					{Name: "depends_on", Label: "依赖", TargetType: "product"},
 				},
 			},
@@ -865,7 +886,7 @@ func (h *APIHandler) relinkKBMentions(w http.ResponseWriter, req *http.Request, 
 			continue
 		}
 		scanned++
-		linked := LinkEntityMentions(ctx, a.Content, a.Title)
+		linked := LinkEntityMentions(ctx, kbID, a.Content, a.Title)
 		if linked == a.Content {
 			continue
 		}

@@ -82,7 +82,7 @@ func TestPromoteTopicEntities_AnchoredID(t *testing.T) {
 	ctx.DirectAccess()
 
 	kbID := "kb-anchor"
-	n := promoteTopicEntities(ctx, kbID, []string{"Kepler Checker"}, nil, nil)
+	n := promoteTopicEntities(ctx, kbID, []string{"Kepler Checker"}, nil, map[string]string{"Kepler Checker": "a checker"}, nil)
 	require.Equal(t, 1, n)
 
 	// the promoted row carries the same anchored id extraction would mint,

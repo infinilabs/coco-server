@@ -659,6 +659,7 @@ func foldRebuildContent(ctx *orm.Context, article *core.WikiArticle, content, ou
 	if err := orm.Update(ctx, article); err != nil {
 		return "", err
 	}
+	stampArticleSourceFingerprint(ctx.Context, article)
 	// the rebuild rewrites the body — linked_pages/lint/mentions must be
 	// re-derived or capsules resolve against the pre-rebuild link set while
 	// the content carries new wikilinks (gray capsules, empty repair modal)
@@ -894,7 +895,7 @@ func applyCompileProposal(ctx *orm.Context, p *core.WikiGovernanceProposal) (str
 	}
 	// known entity names in the compiled text become wikilinks — the page
 	// joins the graph and every mention is a clickable capsule
-	content := LinkEntityMentions(ctx, body.String(), p.ArticleTitle)
+	content := LinkEntityMentions(ctx, p.KbID, body.String(), p.ArticleTitle)
 	aliases, _ := p.Evidence["aliases"].([]interface{})
 
 	existingID, _ := p.Evidence["existing_id"].(string)
@@ -954,6 +955,7 @@ func applyCompileProposal(ctx *orm.Context, p *core.WikiGovernanceProposal) (str
 			if err := orm.Update(ctx, &article); err != nil {
 				return "", "", err
 			}
+			stampArticleSourceFingerprint(ctx.Context, &article)
 			snapshotPipelineWrite(&article, fmt.Sprintf("知识编译整页重写（治理提案 %s）", p.ID))
 			return fmt.Sprintf("「%s」已整页重写(%d 条主张)", article.Title, len(statements)), article.ID, nil
 		}
@@ -1001,6 +1003,7 @@ func applyCompileProposal(ctx *orm.Context, p *core.WikiGovernanceProposal) (str
 	if err := orm.Update(ctx, &article); err != nil {
 		return "", "", err
 	}
+	stampArticleSourceFingerprint(ctx.Context, &article)
 	// placement step: file the new page into the folder path the compiler
 	// planned (evidence.target_folder) — without this the page ships
 	// orphaned from the navigation
@@ -1301,7 +1304,7 @@ func applyCompilePatchProposal(ctx *orm.Context, p *core.WikiGovernanceProposal)
 	if !ok {
 		return "", "", fmt.Errorf("article %s not found", p.ArticleID)
 	}
-	article.Content = relinkEntityMentions(ctx, content, article.Title)
+	article.Content = relinkEntityMentions(ctx, article.KbID, content, article.Title)
 	article.AIGenerated = true
 	article.Summary = deriveSummaryFromBody(content)
 	mergeCitedSources(ctx, p.KbID, &article, content)
@@ -1309,6 +1312,7 @@ func applyCompilePatchProposal(ctx *orm.Context, p *core.WikiGovernanceProposal)
 	if err := orm.Update(ctx, &article); err != nil {
 		return "", "", err
 	}
+	stampArticleSourceFingerprint(ctx.Context, &article)
 	rationale, _ := p.Evidence["rationale"].(string)
 	persistLinkedPages(&article)
 	snapshotPipelineWrite(&article, "compile agent revision: "+truncateRunes(rationale, 80))
@@ -1512,34 +1516,44 @@ func applyTopicProposal(ctx *orm.Context, p *core.WikiGovernanceProposal) (strin
 				}
 			}
 			absorbed := absorbThinPages(ctx, p.KbID, &article, absorbIDs)
-			article.Maturity = ComputeTopicMaturity(article.Outline, planned, len(article.Sources))
-			images := collectSectionImages(ctx, article.Title, article.Outline, docTitles)
-			article.Content = LinkEntityMentions(ctx, RenderTopicContentWithImages(article.Outline, statements, docTitles, images), article.Title)
-			// compiled pages shipped with an empty summary — derive one from
-			// the first filled section when the page has none (hand-written
-			// summaries are never clobbered)
-			if strings.TrimSpace(article.Summary) == "" {
-				article.Summary = topicSummaryFromSections(article.Outline)
-			}
-			persistLinkedPages(&article)
-			if err := orm.Update(ctx, &article); err != nil {
-				return "", "", err
-			}
-			outcome := fmt.Sprintf("「%s」已按 %d 节合并更新(%d 条主张)", article.Title, len(article.Outline), len(statements))
-			if absorbed > 0 {
-				outcome += fmt.Sprintf("，收编 %d 个薄页", absorbed)
-			}
-			if n := promoteTopicEntities(ctx, p.KbID, article.KeyEntities, entityTypes, entityDescriptionsFromStatements(article.KeyEntities, statements, article.Summary)); n > 0 {
-				outcome += fmt.Sprintf("，晋升 %d 个实体", n)
-			}
+		article.Maturity = ComputeTopicMaturity(article.Outline, planned, len(article.Sources))
+		// compiled pages shipped with an empty summary — derive one from
+		// the first filled section when the page has none (hand-written
+		// summaries are never clobbered)
+		if strings.TrimSpace(article.Summary) == "" {
+			article.Summary = topicSummaryFromSections(article.Outline)
+		}
+		// Promote BEFORE linking so the updated page links its own key
+		// entities (LinkEntityMentions resolves against the KB pool).
+		promoted := promoteTopicEntities(ctx, p.KbID, article.KeyEntities, entityTypes, entityDescriptionsFromStatements(article.KeyEntities, statements, article.Summary), entitySourcesFromStatements(article.KeyEntities, statements, docTitles))
+		images := collectSectionImages(ctx, article.Title, article.Outline, docTitles)
+		article.Content = LinkEntityMentions(ctx, p.KbID, RenderTopicContentWithImages(article.Outline, statements, docTitles, images), article.Title)
+		persistLinkedPages(&article)
+		if err := orm.Update(ctx, &article); err != nil {
+			return "", "", err
+		}
+		stampArticleSourceFingerprint(ctx.Context, &article)
+		outcome := fmt.Sprintf("「%s」已按 %d 节合并更新(%d 条主张)", article.Title, len(article.Outline), len(statements))
+		if absorbed > 0 {
+			outcome += fmt.Sprintf("，收编 %d 个薄页", absorbed)
+		}
+		if promoted > 0 {
+			outcome += fmt.Sprintf("，晋升 %d 个实体", promoted)
+		}
 			snapshotPipelineWrite(&article, fmt.Sprintf("知识编译更新主题页 %d 节（治理提案 %s）", len(sections), p.ID))
 			return outcome, article.ID, nil
 		}
 	}
 
 	// create: the outline IS the page
+	summary := topicSummaryFromSections(sections)
+	// Promote BEFORE linking: LinkEntityMentions resolves against this KB's
+	// entity pool (kb_id == p.KbID), so the page's own key entities must exist
+	// first — the old promote-after-link order shipped a fresh KB's pages with
+	// zero capsules because the entities only landed after this page.
+	promoted := promoteTopicEntities(ctx, p.KbID, keyEntities, entityTypes, entityDescriptionsFromStatements(keyEntities, statements, summary), entitySourcesFromStatements(keyEntities, statements, docTitles))
 	images := collectSectionImages(ctx, p.ArticleTitle, sections, docTitles)
-	content := LinkEntityMentions(ctx, RenderTopicContentWithImages(sections, statements, docTitles, images), p.ArticleTitle)
+	content := LinkEntityMentions(ctx, p.KbID, RenderTopicContentWithImages(sections, statements, docTitles, images), p.ArticleTitle)
 	createStatus := core.WikiArticleDraft
 	if KBAutoApprove(ctx, p.KbID) {
 		createStatus = core.WikiArticlePublished
@@ -1547,7 +1561,7 @@ func applyTopicProposal(ctx *orm.Context, p *core.WikiGovernanceProposal) (strin
 	article := core.WikiArticle{
 		KbID:        p.KbID,
 		Title:       p.ArticleTitle,
-		Summary:     topicSummaryFromSections(sections),
+		Summary:     summary,
 		PageType:    core.WikiPageTypeTopic,
 		Status:      createStatus,
 		AIGenerated: true,
@@ -1579,6 +1593,7 @@ func applyTopicProposal(ctx *orm.Context, p *core.WikiGovernanceProposal) (strin
 	if err := orm.Update(ctx, &article); err != nil {
 		log.Warnf("wiki: topic maturity stamp failed for [%s]: %v", article.Title, err)
 	}
+	stampArticleSourceFingerprint(ctx.Context, &article)
 	if target, _ := p.Evidence["target_folder"].(string); target != "" {
 		if err := placeInToc(ctx, p.KbID, target, article.ID, article.Title); err != nil {
 			log.Warnf("wiki: failed to place [%s] into [%s]: %v", article.Title, target, err)
@@ -1589,8 +1604,8 @@ func applyTopicProposal(ctx *orm.Context, p *core.WikiGovernanceProposal) (strin
 	if absorbed > 0 {
 		outcome += fmt.Sprintf("，收编 %d 个薄页", absorbed)
 	}
-	if n := promoteTopicEntities(ctx, p.KbID, keyEntities, entityTypes, entityDescriptionsFromStatements(keyEntities, statements, article.Summary)); n > 0 {
-		outcome += fmt.Sprintf("，晋升 %d 个实体", n)
+	if promoted > 0 {
+		outcome += fmt.Sprintf("，晋升 %d 个实体", promoted)
 	}
 	return outcome, article.ID, nil
 }

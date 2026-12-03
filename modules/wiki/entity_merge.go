@@ -190,11 +190,11 @@ func mergeEntityRows(ctx *orm.Context, canonical *core.WikiEntity, absorbed []*c
 		}
 	}
 
-	// status: the review state only ever moves up
+	// status: the review state only ever moves up (retired stays terminal —
+	// a bare rank compare would let a proposed absorbed row resurrect a
+	// retired canonical, which RaiseEntityStatus forbids)
 	for _, e := range absorbed {
-		if entityStatusRank[e.Status] > entityStatusRank[canonical.Status] {
-			canonical.Status = e.Status
-		}
+		RaiseEntityStatus(canonical, e.Status)
 	}
 
 	// retarget typed relations across the whole pool: entities pointing at

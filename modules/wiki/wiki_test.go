@@ -116,3 +116,17 @@ func TestParseWikilinksSkipsJunk(t *testing.T) {
 		t.Errorf("expected no links, got %v", pages)
 	}
 }
+
+func TestParseWikilinksSkipsCocoConfigVars(t *testing.T) {
+	// `$[[env.VAR]]` is Coco config template syntax (an environment-variable
+	// reference), not a wikilink — it must not resolve into a dangling
+	// `env.VAR_NAME` linked page.
+	content := "ref via $[[env.VAR_NAME]] and $[[env.ES_ENDPOINT]], real [[product:Neo4j]]"
+	pages := parseWikilinks(content)
+	if len(pages) != 1 {
+		t.Fatalf("expected only the real wikilink, got %d: %v", len(pages), pages)
+	}
+	if pages[0].Type != "product" || pages[0].Name != "Neo4j" {
+		t.Errorf("unexpected link: %+v", pages[0])
+	}
+}

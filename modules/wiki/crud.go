@@ -497,41 +497,39 @@ func (h APIHandler) createEntity(w http.ResponseWriter, req *http.Request, _ htt
 		}
 	}
 
-	// duplicate guard: a same-name or same-alias entity in this KB absorbs
-	// the create — the pool stays one-row-per-concept and the wikilink
-	// repair flow binds to the existing entity instead of stacking a twin
+	// unified upsert: identity anchoring + fold-in merge + quality gate. A
+	// same-name hit back-fills the existing row instead of stacking a twin,
+	// and a name-only create (one-click wikilink repair) lands proposed but
+	// is surfaced for enrichment immediately instead of waiting for the 24h
+	// sweep to file the same finding.
 	ctx := orm.NewContextWithParent(req.Context())
-	ctx.Set(orm.SharingEnabled, true)
-	ctx.Set(orm.SharingResourceType, entityResource)
-	ctx.Refresh = orm.WaitForRefresh
-	candidates := append([]string{obj.Name}, obj.Aliases...)
-	for _, name := range candidates {
-		if existing := findKBEntityByNameOrAlias(ctx, name, kbID); existing != nil {
-			added := false
-			for _, a := range obj.Aliases {
-				if a != "" && !util.AnyInArrayEquals(existing.Aliases, a) {
-					existing.Aliases = append(existing.Aliases, a)
-					added = true
-				}
-			}
-			if obj.Name != existing.Name && !util.AnyInArrayEquals(existing.Aliases, obj.Name) {
-				existing.Aliases = append(existing.Aliases, obj.Name)
-				added = true
-			}
-			_ = added
-			if err := orm.Update(ctx, existing); err != nil {
-				h.WriteError(w, err.Error(), http.StatusInternalServerError)
-				return
-			}
-			h.WriteOKJSON(w, util.MapStr{"_id": existing.ID, "result": "merged", "merged_into": existing.Name})
-			return
-		}
-	}
-	if err := orm.Create(ctx, obj); err != nil {
+	res, err := EntityUpsert(ctx, EntityUpsertInput{
+		KbID:            kbID,
+		Name:            obj.Name,
+		Type:            obj.Type,
+		Subtype:         obj.Subtype,
+		Aliases:         obj.Aliases,
+		Properties:      obj.Properties,
+		Description:     obj.Description,
+		Sources:         obj.Sources,
+		Relations:       obj.Relations,
+		Status:          obj.Status,
+		Confidence:      obj.Confidence,
+		FileEnrichIfBare: true,
+	})
+	if err != nil {
 		h.WriteError(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	h.WriteCreatedOKJSON(w, obj.GetID())
+	if res == nil {
+		h.WriteError(w, "entity could not be created", http.StatusInternalServerError)
+		return
+	}
+	if res.Created {
+		h.WriteCreatedOKJSON(w, res.Entity.GetID())
+		return
+	}
+	h.WriteOKJSON(w, util.MapStr{"_id": res.Entity.ID, "result": "merged", "merged_into": res.Entity.Name})
 }
 
 // deleteKbChildren removes the articles, their versions and the toc

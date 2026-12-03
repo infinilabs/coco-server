@@ -453,6 +453,43 @@ func TestWikiFlow_Freshness(t *testing.T) {
 	assert.Len(t, listVersions(t, h, artID), 4, "no extra version row on skip")
 }
 
+// TestStampArticleSourceFingerprint locks the compile-landing stamp and its
+// fingerprint semantics: a freshly compiled page must carry a source
+// fingerprint so the first freshness pass does NOT misread a connector's
+// `updated` re-stamp as a real content change (the stale/conflict noise).
+func TestStampArticleSourceFingerprint(t *testing.T) {
+	setupCompileOpsKV(t)
+	now := time.Now()
+	doc := seedDocument(t, "doc-stamp-1", "Stamp Report", "ds-stamp", now)
+
+	article := &core.WikiArticle{
+		Sources: []core.WikiSourceReference{{DocID: doc.ID}},
+	}
+	article.ID = "art-stamp-1"
+
+	// freshly compiled page carries no fingerprint
+	assert.Empty(t, readArticleSourceFingerprint(article.ID))
+
+	// compile landing stamps the cited-corpus fingerprint
+	stampArticleSourceFingerprint(context.Background(), article)
+	fp := readArticleSourceFingerprint(article.ID)
+	assert.NotEmpty(t, fp, "compile landing must stamp a fingerprint")
+	assert.Equal(t, mergedDocsFingerprint(articleCitedDocs(context.Background(), article)), fp)
+
+	// the fingerprint tracks id+content only — a connector re-stamping
+	// `updated` on byte-identical content keeps the same hash, so freshness
+	// skips instead of filing stale/conflict noise
+	assert.Equal(t, fp, mergedDocsFingerprint(articleCitedDocs(context.Background(), article)),
+		"byte-identical cited corpus must keep the same fingerprint")
+
+	// genuinely changed cited content moves the fingerprint
+	doc2 := seedDocument(t, "doc-stamp-2", "Stamp Report (revised)", "ds-stamp", now)
+	article2 := &core.WikiArticle{Sources: []core.WikiSourceReference{{DocID: doc2.ID}}}
+	article2.ID = "art-stamp-1"
+	assert.NotEqual(t, fp, mergedDocsFingerprint(articleCitedDocs(context.Background(), article2)),
+		"changed cited content must move the fingerprint")
+}
+
 func TestSanitizeAIArtifactDebris(t *testing.T) {
 	cases := []struct {
 		in   string

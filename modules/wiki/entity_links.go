@@ -74,15 +74,22 @@ func linkMentionSpans(content string, links []mention) string {
 // HK" is not cut into "Maxim's Cakes"; `exclude` (a page's own subject) is
 // never self-linked. Callers pass freshly generated content without
 // pre-existing wikilinks.
-func LinkEntityMentions(ctx context.Context, content, exclude string) string {
-	if strings.TrimSpace(content) == "" {
+//
+// Linking is scoped to kbID: only entities carrying kb_id == kbID are
+// candidates. Entities are a KB-scoped pool (each KB compiles its own from
+// its bound datasources) plus kb-less rows from unbound extraction — a
+// page's capsules must resolve to THIS KB's entities, never a neighbour
+// KB's or a global kb-less row, or the link dangles (name matches nothing
+// in this KB's pool). kbID empty ⇒ no candidates (never link across scopes).
+func LinkEntityMentions(ctx context.Context, kbID, content, exclude string) string {
+	if strings.TrimSpace(content) == "" || kbID == "" {
 		return content
 	}
 	readCtx := orm.NewContextWithParent(ctx)
 	readCtx.DirectReadAccess()
 	orm.WithModel(readCtx, &core.WikiEntity{})
 
-	res, err := orm.SearchV2(readCtx, orm.NewQuery().Size(1000))
+	res, err := orm.SearchV2(readCtx, orm.NewQuery().Size(1000).Filter(orm.TermQuery("kb_id", kbID)))
 	if err != nil || res == nil {
 		return content
 	}
@@ -164,7 +171,39 @@ func isASCIILetter(c byte) bool {
 // re-linking at apply time is deterministic and matches what the other
 // compile-apply paths do (LinkEntityMentions requires content without
 // pre-existing wikilinks, hence the unwrap first).
-func relinkEntityMentions(ctx context.Context, content, exclude string) string {
-	plain := wikilinkPattern.ReplaceAllString(content, "$1")
-	return LinkEntityMentions(ctx, plain, exclude)
+// unwrapWikilinks strips every `[[type:name]]` / `[[name]]` wikilink back to
+// its plain name, dropping the type namespace. Re-linking must be
+// idempotent: unwrapping to the raw inner text `type:name` leaves the
+// `type:` prefix behind, so a re-link produces the doubled
+// `type:[[type:name]]` that leaked into stored content.
+func unwrapWikilinks(content string) string {
+	idxs := wikilinkPattern.FindAllStringSubmatchIndex(content, -1)
+	if len(idxs) == 0 {
+		return content
+	}
+	var sb strings.Builder
+	prev := 0
+	for _, idx := range idxs {
+		start, end := idx[0], idx[1]
+		// `$[[env.VAR]]` is a Coco config variable reference, not a
+		// wikilink — leave it untouched so relinking never mangles config
+		// syntax into `$env.VAR`.
+		if start > 0 && content[start-1] == '$' {
+			continue
+		}
+		sb.WriteString(content[prev:start])
+		inner := strings.TrimSpace(content[idx[2]:idx[3]])
+		if i := strings.Index(inner, ":"); i > 0 {
+			sb.WriteString(strings.TrimSpace(inner[i+1:]))
+		} else {
+			sb.WriteString(inner)
+		}
+		prev = end
+	}
+	sb.WriteString(content[prev:])
+	return sb.String()
+}
+
+func relinkEntityMentions(ctx context.Context, kbID, content, exclude string) string {
+	return LinkEntityMentions(ctx, kbID, unwrapWikilinks(content), exclude)
 }
