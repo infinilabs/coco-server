@@ -18,7 +18,9 @@ import (
 
 	"infini.sh/coco/core"
 	"infini.sh/coco/modules/assistant/langchain"
+	"infini.sh/coco/modules/common"
 	"infini.sh/coco/modules/common/fingerprint"
+	llmmodule "infini.sh/coco/modules/llm"
 	"infini.sh/framework/core/elastic"
 	"infini.sh/framework/core/kv"
 	"infini.sh/framework/core/orm"
@@ -135,6 +137,10 @@ type topicDraft struct {
 // strong (≥2 docs, or any doc for the long tail), else seeds a new topic
 // under the topic cap. Tiny leftover clusters fold into their nearest
 // neighbor — a 24-doc KB lands at a handful of rich pages, not 300 stubs.
+//
+// This is the pure-code fallback for clusterTopicsPreferSemantic: when no
+// default embedding model is configured (or the semantic path errors), the
+// compiler still produces a coherent tree from document co-occurrence.
 func clusterTopics(reduced []ReducedKey, docCount int) []*topicCluster {
 	maxTopics := docCount / 3
 	if maxTopics < 6 {
@@ -144,16 +150,6 @@ func clusterTopics(reduced []ReducedKey, docCount int) []*topicCluster {
 		maxTopics = 20
 	}
 
-	keyDocs := func(k ReducedKey) map[string]bool {
-		docs := map[string]bool{}
-		for _, s := range k.Statements {
-			if s.DocID != "" {
-				docs[s.DocID] = true
-			}
-		}
-		return docs
-	}
-
 	emptyKeys := 0
 	var clusters []*topicCluster
 	for _, rk := range reduced {
@@ -161,7 +157,7 @@ func clusterTopics(reduced []ReducedKey, docCount int) []*topicCluster {
 			emptyKeys++
 			continue
 		}
-		docs := keyDocs(rk)
+		docs := reducedKeyDocs(rk)
 		best, bestShared := -1, 0
 		for ci := range clusters {
 			shared := 0
@@ -189,8 +185,26 @@ func clusterTopics(reduced []ReducedKey, docCount int) []*topicCluster {
 		}
 	}
 
-	// fold tiny clusters (single key, ≤2 statements) into their best-sharing
-	// peer, then pool statements per cluster with cross-key dedup
+	return finalizeTopicClusters(clusters, len(reduced), emptyKeys)
+}
+
+// reducedKeyDocs returns the set of document IDs a reduced key cites.
+func reducedKeyDocs(k ReducedKey) map[string]bool {
+	docs := map[string]bool{}
+	for _, s := range k.Statements {
+		if s.DocID != "" {
+			docs[s.DocID] = true
+		}
+	}
+	return docs
+}
+
+// finalizeTopicClusters is the shared tail of both clustering paths: fold
+// tiny clusters (single key, ≤2 statements) into their best-sharing peer,
+// pool statements per cluster with cross-key dedup, then drop clusters
+// under the noise floor (a topic the corpus barely mentions is not a page).
+func finalizeTopicClusters(clusters []*topicCluster, reducedCount, emptyKeys int) []*topicCluster {
+	// fold tiny clusters (single key, ≤2 statements) into their best-sharing peer
 	var out []*topicCluster
 	for ci := range clusters {
 		c := clusters[ci]
@@ -222,6 +236,7 @@ func clusterTopics(reduced []ReducedKey, docCount int) []*topicCluster {
 		out = append(out, c)
 	}
 
+	// pool statements per cluster with cross-key dedup
 	for _, c := range out {
 		seen := map[string]bool{}
 		idx := 0
@@ -260,11 +275,237 @@ func clusterTopics(reduced []ReducedKey, docCount int) []*topicCluster {
 	}
 	// most material first — the compose loop's capacity goes where the corpus is
 	sort.SliceStable(kept, func(i, j int) bool { return len(kept[i].Statements) > len(kept[j].Statements) })
-	log.Infof("wiki topic compiler: cluster debug — %d keys (%d without statements), %d pre-floor clusters, %d kept", len(reduced), emptyKeys, len(out), len(kept))
+	log.Infof("wiki topic compiler: cluster debug — %d keys (%d without statements), %d pre-floor clusters, %d kept", reducedCount, emptyKeys, len(out), len(kept))
 	for i, c := range kept {
 		log.Infof("wiki topic compiler: cluster[%d] keys=%d stmts=%d docs=%d", i, len(c.Keys), len(c.Statements), len(c.Docs))
 	}
 	return kept
+}
+
+/* ---------------- CLUSTER (semantic) ---------------- */
+
+const (
+	// topicSemanticCosThreshold is the minimum cosine similarity for a key to
+	// join an existing topic in the embedding path. Higher splits finer.
+	topicSemanticCosThreshold = 0.60
+	// topicClusterMaxDocs caps how many distinct documents a single topic may
+	// cover — a hard bound against the "everything merges into one giant
+	// page" failure that pure co-occurrence hits on a homogeneous corpus
+	// (e.g. a company's policy handbook). A full cluster stops absorbing.
+	topicClusterMaxDocs = 8
+	// topicEmbedBatchSize bounds one CreateEmbedding call.
+	topicEmbedBatchSize = 32
+)
+
+// embeddingClient is the subset of llms.Model the semantic clustering path
+// needs; the OpenAI-compatible and Ollama clients both implement it.
+type embeddingClient interface {
+	CreateEmbedding(ctx context.Context, texts []string) ([][]float32, error)
+}
+
+// reducedKeyText builds the semantic representative of a reduced key: its
+// name plus its top statements. This is what gets embedded.
+func reducedKeyText(k ReducedKey) string {
+	parts := make([]string, 0, 4)
+	parts = append(parts, k.Name)
+	for i, s := range k.Statements {
+		if i >= 3 {
+			break
+		}
+		if t := strings.TrimSpace(s.Text); t != "" {
+			parts = append(parts, t)
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// embedReducedKeys embeds every reduced key's representative text with the
+// default embedding model, persisting per-key vectors in the compile cache
+// so an unchanged key replays for free on the next recompile.
+func embedReducedKeys(ctx context.Context, client embeddingClient, model *core.ModelId, reduced []ReducedKey) ([][]float32, error) {
+	vecs := make([][]float32, len(reduced))
+	pending := make([]int, 0, len(reduced))
+	texts := make([]string, 0, len(reduced))
+	for i := range reduced {
+		if len(reduced[i].Statements) == 0 {
+			continue
+		}
+		text := reducedKeyText(reduced[i])
+		if fp := topicFingerprint(model, "embed", text, nil); fp != "" {
+			var v []float32
+			if topicCacheGet(fp, &v) && len(v) > 0 {
+				vecs[i] = v
+				continue
+			}
+		}
+		pending = append(pending, i)
+		texts = append(texts, text)
+	}
+
+	for start := 0; start < len(pending); start += topicEmbedBatchSize {
+		end := start + topicEmbedBatchSize
+		if end > len(pending) {
+			end = len(pending)
+		}
+		batchTexts := texts[start:end]
+		batchVecs, err := client.CreateEmbedding(ctx, batchTexts)
+		if err != nil {
+			return nil, fmt.Errorf("embed %d keys: %w", len(batchTexts), err)
+		}
+		if len(batchVecs) != len(batchTexts) {
+			return nil, fmt.Errorf("embed keys: expected %d vectors, got %d", len(batchTexts), len(batchVecs))
+		}
+		for j, idx := range pending[start:end] {
+			vecs[idx] = batchVecs[j]
+			if fp := topicFingerprint(model, "embed", texts[start+j], nil); fp != "" {
+				topicCachePut(fp, batchVecs[j])
+			}
+		}
+	}
+	return vecs, nil
+}
+
+// cosineSim returns the cosine similarity of two equal-length vectors.
+func cosineSim(a, b []float32) float64 {
+	if len(a) != len(b) || len(a) == 0 {
+		return 0
+	}
+	var dot, na, nb float64
+	for i := range a {
+		dot += float64(a[i]) * float64(b[i])
+		na += float64(a[i]) * float64(a[i])
+		nb += float64(b[i]) * float64(b[i])
+	}
+	if na == 0 || nb == 0 {
+		return 0
+	}
+	return dot / (math.Sqrt(na) * math.Sqrt(nb))
+}
+
+// topicResolveEmbeddingModelFn / topicEmbeddingClientFn are swapped out in
+// tests to inject a deterministic model + mock embedding client.
+var (
+	topicResolveEmbeddingModelFn = func() *core.ModelId {
+		return llmmodule.ResolveModel(core.LLMTypeEmbedding, nil)
+	}
+	topicEmbeddingClientFn = func(embModel *core.ModelId) (embeddingClient, error) {
+		provider, err := common.GetModelProvider(embModel.ProviderID)
+		if err != nil {
+			return nil, err
+		}
+		client, ok := langchain.GetEmbeddingLLM(provider.BaseURL, provider.APIType, embModel.ID, provider.APIKey, core.RequiredEmbeddingDimension).(embeddingClient)
+		if !ok {
+			return nil, fmt.Errorf("model %s (%s) does not support embeddings", embModel.ID, provider.APIType)
+		}
+		return client, nil
+	}
+)
+
+// clusterTopicsSemantic clusters reduced keys by embedding cosine similarity
+// instead of document co-occurrence. It returns an error when the semantic
+// path is unavailable (no default embedding model, provider missing, or the
+// embedding call fails) so the caller can fall back to co-occurrence.
+func clusterTopicsSemantic(ctx context.Context, reduced []ReducedKey, docCount int) ([]*topicCluster, error) {
+	embModel := topicResolveEmbeddingModelFn()
+	if embModel == nil {
+		return nil, fmt.Errorf("no default embedding model configured")
+	}
+	client, err := topicEmbeddingClientFn(embModel)
+	if err != nil {
+		return nil, err
+	}
+
+	vecs, err := embedReducedKeys(ctx, client, embModel, reduced)
+	if err != nil {
+		return nil, err
+	}
+
+	maxTopics := docCount / 3
+	if maxTopics < 6 {
+		maxTopics = 6
+	}
+	if maxTopics > 20 {
+		maxTopics = 20
+	}
+
+	// per-cluster accumulator: the topic plus the running vector sum used to
+	// compute its centroid (the key joins its nearest centroid).
+	type semCluster struct {
+		c     *topicCluster
+		sum   []float32
+		count int
+	}
+	centerOf := func(sc *semCluster) []float32 {
+		center := make([]float32, len(sc.sum))
+		for j := range sc.sum {
+			center[j] = sc.sum[j] / float32(sc.count)
+		}
+		return center
+	}
+
+	emptyKeys := 0
+	var clusters []*semCluster
+	for i, rk := range reduced {
+		if len(rk.Statements) == 0 {
+			emptyKeys++
+			continue
+		}
+		vec := vecs[i]
+		if len(vec) == 0 {
+			emptyKeys++
+			continue
+		}
+		docs := reducedKeyDocs(rk)
+		best, bestSim := -1, -1.0
+		for ci := range clusters {
+			if len(clusters[ci].c.Docs) >= topicClusterMaxDocs {
+				continue // full cluster: stop absorbing, force a new topic
+			}
+			if sim := cosineSim(vec, centerOf(clusters[ci])); sim > bestSim {
+				best, bestSim = ci, sim
+			}
+		}
+		join := best >= 0 && bestSim >= topicSemanticCosThreshold
+		if !join && len(clusters) >= maxTopics {
+			join = best >= 0 // cap reached: the nearest (non-full) centroid absorbs it
+		}
+		if !join {
+			clusters = append(clusters, &semCluster{
+				c:     &topicCluster{Keys: []ReducedKey{rk}, Docs: docs},
+				sum:   append([]float32(nil), vec...),
+				count: 1,
+			})
+			continue
+		}
+		sc := clusters[best]
+		sc.c.Keys = append(sc.c.Keys, rk)
+		for d := range docs {
+			sc.c.Docs[d] = true
+		}
+		for j := range sc.sum {
+			sc.sum[j] += vec[j]
+		}
+		sc.count++
+	}
+
+	raw := make([]*topicCluster, 0, len(clusters))
+	for _, sc := range clusters {
+		raw = append(raw, sc.c)
+	}
+	return finalizeTopicClusters(raw, len(reduced), emptyKeys), nil
+}
+
+// clusterTopicsPreferSemantic clusters by embedding cosine similarity when
+// the default embedding model is configured, falling back to document
+// co-occurrence otherwise — so the compile never dies on the cluster stage.
+func clusterTopicsPreferSemantic(ctx context.Context, reduced []ReducedKey, docCount int) []*topicCluster {
+	if c, err := clusterTopicsSemantic(ctx, reduced, docCount); err == nil {
+		log.Infof("wiki topic compiler: semantic clustering on %d keys", len(reduced))
+		return c
+	} else {
+		log.Debugf("wiki topic compiler: semantic clustering unavailable (%v), falling back to co-occurrence", err)
+	}
+	return clusterTopics(reduced, docCount)
 }
 
 // keyEntityNames picks the cluster's headline entities (kind=entity, most
@@ -1180,7 +1421,7 @@ func runTopicPipeline(ctx context.Context, kb *core.WikiKnowledgeBase, model *co
 	if job != nil {
 		job.Stage = "cluster"
 	}
-	clusters := clusterTopics(reduced, docCount)
+	clusters := clusterTopicsPreferSemantic(ctx, reduced, docCount)
 	if job != nil {
 		job.Topics = len(clusters)
 		job.log("clustered %d keys into %d topics", len(reduced), len(clusters))
