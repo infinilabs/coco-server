@@ -15,7 +15,7 @@ jobs:
 
     steps:
       - name: Checkout current repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with: 
           path: coco
       
@@ -48,7 +48,7 @@ jobs:
           git clone https://github.com/infinilabs/framework-vendor.git ~/go/src/infini.sh/vendor
 
       - name: Clone framework enterprise plugin
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with: 
           repository: infinilabs/framework-enterprise-plugins
           # We cannot directly clone into the ~/go dir as that is not under the runner work dir
@@ -64,7 +64,7 @@ jobs:
           mv ./framework-enterprise-plugin ~/go/src/infini.sh/framework/plugins/enterprise
 
       - name: Checkout license repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: infinilabs/license
           path: license
@@ -87,8 +87,23 @@ jobs:
 
       - name: Set up Easysearch
         run: |
-          mkdir ~/es_install_dir
-          curl -sSL http://get.infini.cloud | bash -s -- -p easysearch -d ~/es_install_dir -v 2.1.2
+          # every curl in this job reads this file, including the
+          # installer's internal downloads: resume partial transfers
+          # instead of restarting, retry transient errors, and abort
+          # stalls (<1KB/s for 60s) so retries actually fire
+          printf '%s\n' '--retry 8' '--retry-all-errors' '--continue-at -' '--speed-limit 1024' '--speed-time 60' > ~/.curlrc
+
+          # the installer has no retry of its own and the download server
+          # flakes (truncated transfers, hangs); retry the whole install
+          for i in 1 2 3; do
+            rm -rf ~/es_install_dir && mkdir ~/es_install_dir
+            # timeout guards the hang mode: the installer's own curl has no
+            # deadline, so without this a stalled transfer blocks the retry
+            timeout 600 bash -c "curl -sSL http://get.infini.cloud | bash -s -- -p easysearch -d $HOME/es_install_dir -v 2.1.2" && break
+            echo "::warning::easysearch install attempt $i failed or timed out, retrying in 30s"
+            sleep 30
+          done
+          test -x ~/es_install_dir/bin/easysearch || (echo "::error::easysearch download failed after 3 attempts"; exit 1)
 
           # Use our config file, which disables security setting
           cd ~/es_install_dir && rm ./config/easysearch.yml

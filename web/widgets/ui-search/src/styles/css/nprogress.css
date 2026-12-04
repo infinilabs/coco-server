@@ -1,11 +1,30 @@
+/*
+ * IMPORTANT: this file targets `#nprogress-ui-search` (NOT `#nprogress`).
+ *
+ * The ui-search widget renders its progress bar under the unique id
+ * `nprogress-ui-search` (see src/utils/nprogress.ts) so that it can coexist
+ * with a host application that also uses the `nprogress` library (which
+ * hard-codes the `#nprogress` id). By using a distinct id, these styles never
+ * collide with / override the host's `#nprogress` CSS, which was previously
+ * causing the host's top-of-page bar to lose its color.
+ *
+ * The color variable `--ui-search--nprogress-color` is defined by the widget's
+ * theme setup, scoped under the `.ui-search` container.
+ */
+
 /* Make clicks pass-through */
-#nprogress {
+#nprogress-ui-search {
   pointer-events: none;
 }
 
-#nprogress .bar {
+#nprogress-ui-search .bar {
   background: rgb(var(--ui-search--nprogress-color));
 
+  /* pinned to the very top of the viewport so it reads as a top indicator bar
+     even when the host app renders its own header above the widget container.
+     The element renders at document.body (not inside .ui-search) for the same
+     reason: hosts may use `contain: layout`, which would re-anchor fixed
+     descendants — and the bar's color var is copied inline by the renderer. */
   position: fixed;
   z-index: 1031;
   top: 0;
@@ -16,7 +35,7 @@
 }
 
 /* Fancy blur effect */
-#nprogress .peg {
+#nprogress-ui-search .peg {
   display: block;
   position: absolute;
   right: 0px;
@@ -32,52 +51,6 @@
   transform: rotate(3deg) translate(0px, -4px);
 }
 
-/* Remove these to get rid of the spinner */
-#nprogress .spinner {
-  display: block;
-  position: fixed;
-  z-index: 1031;
-  top: 15px;
-  right: 15px;
-}
-
-#nprogress .spinner-icon {
-  width: 18px;
-  height: 18px;
-  box-sizing: border-box;
-
-  border: solid 2px transparent;
-  border-top-color: rgb(var(--ui-search--nprogress-color));
-  border-left-color: rgb(var(--ui-search--nprogress-color));
-  border-radius: 50%;
-
-  -webkit-animation: nprogress-spinner 400ms linear infinite;
-  animation: nprogress-spinner 400ms linear infinite;
-}
-
-.nprogress-custom-parent {
-  overflow: hidden;
-  position: relative;
-}
-
-.nprogress-custom-parent #nprogress .spinner,
-.nprogress-custom-parent #nprogress .bar {
-  position: absolute;
-}
-
-@-webkit-keyframes nprogress-spinner {
-  0% {
-    -webkit-transform: rotate(0deg);
-  }
-  100% {
-    -webkit-transform: rotate(360deg);
-  }
-}
-@keyframes nprogress-spinner {
-  0% {
-    transform: rotate(0deg);
-  }
-  100% {
-    transform: rotate(360deg);
-  }
-}
+/* The spinner is intentionally disabled (see DEFAULT_SETTINGS.showSpinner in
+ * src/utils/nprogress.ts): the top bar alone is the loading indicator — a fixed
+ * circle at the viewport corner collides with host header controls. */

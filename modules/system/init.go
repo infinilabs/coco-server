@@ -33,6 +33,34 @@ func init() {
 	security.GetOrInitPermissionKey(readPermission)
 	security.GetOrInitPermissionKey(updatePermission)
 
+	// Register the framework instance-ops permissions whose routes coco actually
+	// serves (queue/config/stats/task/elasticsearch/pipeline/debug/files). The
+	// framework's canonical registration lives in the reverseclient module,
+	// which coco does not load, so these were enforced by RequirePermission but
+	// never surfaced in the permission list / role editor. Keystore, sqlite
+	// backup, logs, setting and easysearch:cluster are deliberately omitted —
+	// those modules are not loaded here, so their routes 404.
+	security.GetOrInitPermissionKeys(
+		security.PermissionSystemStatsRead,
+		security.PermissionSystemQueueRead,
+		security.PermissionSystemQueueUpdate,
+		security.PermissionSystemQueueDelete,
+		security.PermissionSystemConfigRead,
+		security.PermissionSystemConfigUpdate,
+		security.PermissionSystemConfigDelete,
+		security.PermissionSystemPipelineRead,
+		security.PermissionSystemPipelineCreate,
+		security.PermissionSystemPipelineUpdate,
+		security.PermissionSystemPipelineDelete,
+		security.PermissionSystemTaskRead,
+		security.PermissionSystemTaskUpdate,
+		security.PermissionSystemTaskDelete,
+		security.PermissionSystemFilesRead,
+		security.PermissionSystemFilesDelete,
+		security.PermissionSystemElasticsearchRead,
+		security.PermissionSystemDebugRead,
+	)
+
 	handler := APIHandler{}
 	api.HandleUIMethod(api.GET, "/provider/_info", handler.providerInfo, api.AllowPublicAccess())
 	api.HandleUIMethod(api.POST, "/setup/_initialize", handler.setupInitialize, api.AllowPublicAccess())
@@ -44,8 +72,16 @@ func init() {
 		api.Feature(core.FeatureRemoveSensitiveField))
 	api.HandleUIMethod(api.PUT, "/settings", handler.updateServerSettings, api.RequirePermission(updatePermission))
 
+	// live probes of the external dependencies the document pipeline needs
+	// (tika, libreoffice, poppler, chrome) plus the configured engine health
+	api.HandleUIMethod(api.GET, "/environment/_check", handler.checkEnvironment, api.RequirePermission(readPermission))
+
 	//list all icons for connectors
 	api.HandleUIMethod(api.GET, "/icons/list", handler.getIcons, api.AllowPublicAccess())
+
+	//browser-friendly guide for the MCP endpoint; the JSON-RPC protocol itself
+	//is served by the framework streamable-HTTP server on the same path (POST)
+	api.HandleUIMethod(api.GET, "/mcp", handler.serveMCPHelpPage, api.RequireLogin())
 
 	api.RegisterAppSetting("setup_required", func() interface{} {
 		return !isSetupDone()
@@ -53,7 +89,37 @@ func init() {
 
 	api.RegisterAppSetting("search_settings", func() interface{} {
 		info := common.AppConfig()
-		return info.SearchSettings
+		// search is the product's core entry — a fresh instance (no saved
+		// section) has it enabled by default so /search is reachable without
+		// the operator first visiting settings. An explicit saved.Enabled=false
+		// is an operator decision and is respected.
+		settings := core.SearchSettings{Enabled: true}
+		if info.SearchSettings != nil {
+			saved := *info.SearchSettings
+			settings.Enabled = saved.Enabled
+			settings.SearchType = saved.SearchType
+			settings.WikiProjection = saved.WikiProjection
+			settings.ChunkRoute = saved.ChunkRoute
+			// presentation switches the search page consumes client-side:
+			// aggregations off must strip the rail's category/time filters there
+			// too, and the per-dimension list prunes individual rail filters.
+			// Keep this whitelist tight — the endpoint is public (pre-login).
+			settings.AggregationsDisabled = saved.AggregationsDisabled
+			settings.AggregationFieldsDisabled = saved.AggregationFieldsDisabled
+		}
+		// the app's own search page always renders the built-in fullscreen
+		// widget (edited in the search settings tab) — ignore any stale saved
+		// reference to another integration so the UI and the page can never
+		// point at different configs
+		settings.Integration = core.DefaultSearchIntegrationID
+		return settings
+	})
+
+	// branding: readable pre-login so the login page and the search home can
+	// pick up logo/title/theme colors without authentication
+	api.RegisterAppSetting("appearance", func() interface{} {
+		info := common.AppConfig()
+		return info.Appearance
 	})
 
 }

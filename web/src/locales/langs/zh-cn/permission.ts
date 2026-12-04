@@ -69,6 +69,37 @@ const permission = {
   'coco#datasource/delete': '删除数据源',
   'coco#datasource/search': '搜索数据源',
 
+  // 🌐 接入实例
+  gateway_instance: '接入实例',
+  'coco#gateway_instance/read': '读取接入实例',
+  'coco#gateway_instance/search': '搜索接入实例',
+  'coco#gateway_instance/update': '更新接入实例',
+  'coco#gateway_instance/delete': '删除接入实例',
+
+  // 🧠 长期记忆
+  memory: '长期记忆',
+  'coco#memory/create': '创建记忆',
+  'coco#memory/read': '读取记忆',
+  'coco#memory/update': '更新记忆',
+  'coco#memory/delete': '删除记忆',
+
+  // 🔎 远程联查 (RSA)
+  rsa: '远程联查 (RSA)',
+  'coco#rsa/create': '创建联查数据源',
+  'coco#rsa/read': '读取联查数据源',
+  'coco#rsa/update': '更新联查数据源',
+  'coco#rsa/delete': '删除联查数据源',
+  'coco#rsa/search': '搜索联查数据源',
+  'coco#rsa/debug': '调试联查数据源',
+
+  // 🧩 技能
+  skill: '技能',
+  'coco#skill/create': '创建技能',
+  'coco#skill/read': '读取技能',
+  'coco#skill/update': '更新技能',
+  'coco#skill/delete': '删除技能',
+  'coco#skill/search': '搜索技能',
+
   // 🧱 MCP 服务
   mcp_server: 'MCP 服务',
   'coco#mcp_server/create': '创建 MCP 服务',
@@ -76,6 +107,12 @@ const permission = {
   'coco#mcp_server/update': '更新 MCP 服务',
   'coco#mcp_server/delete': '删除 MCP 服务',
   'coco#mcp_server/search': '搜索 MCP 服务',
+
+  // 🔗 MCP 端点
+  endpoint: 'MCP 端点',
+  'mcp#endpoint/create': '创建 MCP 端点',
+  'mcp#endpoint/read': '读取 MCP 端点',
+  'mcp#endpoint/delete': '删除 MCP 端点',
 
   // 🛒 扩展商店
   'store:extensions': '扩展商店',
@@ -87,14 +124,48 @@ const permission = {
   'coco#store:extensions/search': '搜索扩展',
   'coco#store:extensions/reindex': '重新索引扩展',
 
+  'clashx:proxy': '网络代理',
+  'generic#clashx:proxy/read': '读取网络代理',
+  'generic#clashx:proxy/update': '更新网络代理',
+
   // ⚙️ 系统
   system: '系统',
   'coco#system/read': '读取系统配置',
   'coco#system/update': '更新系统配置',
 
+  // 🖥️ 系统运维（框架实例运维）
+  'system:stats': '系统统计',
+  'generic#system:stats/read': '读取系统统计',
+  'system:queue': '系统队列',
+  'generic#system:queue/read': '读取系统队列',
+  'generic#system:queue/update': '更新系统队列',
+  'generic#system:queue/delete': '删除系统队列',
+  'system:config': '系统配置',
+  'generic#system:config/read': '读取系统配置',
+  'generic#system:config/update': '更新系统配置',
+  'generic#system:config/delete': '删除系统配置',
+  'system:pipeline': '系统管道',
+  'generic#system:pipeline/read': '读取系统管道',
+  'generic#system:pipeline/create': '创建系统管道',
+  'generic#system:pipeline/update': '更新系统管道',
+  'generic#system:pipeline/delete': '删除系统管道',
+  'system:task': '系统任务',
+  'generic#system:task/read': '读取系统任务',
+  'generic#system:task/update': '更新系统任务',
+  'generic#system:task/delete': '删除系统任务',
+  'system:files': '本地数据文件',
+  'generic#system:files/read': '读取本地数据文件',
+  'generic#system:files/delete': '删除本地数据文件',
+  'system:elasticsearch': '集群元数据',
+  'generic#system:elasticsearch/read': '读取集群元数据',
+  'system:debug': '系统调试',
+  'generic#system:debug/read': '读取系统调试信息',
+
   // 🧭 搜索
   search: '搜索',
   'coco#search/search': '执行搜索',
+  'coco#search/studio': '检索实验室',
+  'coco#search/ops': '检索运营',
 
   // 🔐 通用安全
   'security:role': '角色',
@@ -144,6 +215,12 @@ const permission = {
   'generic#security:auth:api-token/delete': '删除 API Token',
   'generic#security:auth:api-token/search': '搜索 API Token',
 
+  'security:team': '团队',
+  'generic#security:team/create': '创建团队',
+  'generic#security:team/read': '读取团队',
+  'generic#security:team/update': '更新团队',
+  'generic#security:team/delete': '删除团队',
+
   'license': '授权',
   'generic#license/info': '查看授权信息',
   'generic#license/apply': '更新授权',
@@ -155,6 +232,70 @@ const permission = {
   'generic#pipeline/update': '更新 Pipeline',
   'generic#pipeline/delete': '删除 Pipeline',
   'generic#pipeline/search': '搜索 Pipeline',
+
+  // 📚 Wiki 知识库
+  wiki_workspace: '工作空间',
+  'coco#wiki_workspace/create': '创建工作空间',
+  'coco#wiki_workspace/read': '读取工作空间',
+  'coco#wiki_workspace/update': '更新工作空间',
+  'coco#wiki_workspace/delete': '删除工作空间',
+  'coco#wiki_workspace/search': '搜索工作空间',
+
+  wiki_kb: '知识库',
+  'coco#wiki_kb/create': '创建知识库',
+  'coco#wiki_kb/read': '读取知识库',
+  'coco#wiki_kb/update': '更新知识库',
+  'coco#wiki_kb/delete': '删除知识库',
+  'coco#wiki_kb/search': '搜索知识库',
+
+  wiki_article: '文章',
+  'coco#wiki_article/create': '创建文章',
+  'coco#wiki_article/read': '读取文章',
+  'coco#wiki_article/update': '更新文章',
+  'coco#wiki_article/delete': '删除文章',
+  'coco#wiki_article/search': '搜索文章',
+
+  wiki_bookmark: '书签',
+  'coco#wiki_bookmark/create': '创建书签',
+  'coco#wiki_bookmark/read': '读取书签',
+  'coco#wiki_bookmark/update': '更新书签',
+  'coco#wiki_bookmark/delete': '删除书签',
+  'coco#wiki_bookmark/search': '搜索书签',
+
+  wiki_comment: '评论',
+  'coco#wiki_comment/create': '创建评论',
+  'coco#wiki_comment/read': '读取评论',
+  'coco#wiki_comment/update': '更新评论',
+  'coco#wiki_comment/delete': '删除评论',
+  'coco#wiki_comment/search': '搜索评论',
+
+  wiki_entity: '实体',
+  'coco#wiki_entity/create': '创建实体',
+  'coco#wiki_entity/read': '读取实体',
+  'coco#wiki_entity/update': '更新实体',
+  'coco#wiki_entity/delete': '删除实体',
+  'coco#wiki_entity/search': '搜索实体',
+
+  wiki_governance: '治理',
+  'coco#wiki_governance/create': '创建治理提案',
+  'coco#wiki_governance/read': '读取治理提案',
+  'coco#wiki_governance/update': '更新治理提案',
+  'coco#wiki_governance/delete': '删除治理提案',
+  'coco#wiki_governance/search': '搜索治理提案',
+
+  wiki_like: '点赞',
+  'coco#wiki_like/create': '点赞',
+  'coco#wiki_like/read': '读取点赞',
+  'coco#wiki_like/update': '更新点赞',
+  'coco#wiki_like/delete': '取消点赞',
+  'coco#wiki_like/search': '搜索点赞',
+
+  wiki_notification: '通知',
+  'coco#wiki_notification/create': '创建通知',
+  'coco#wiki_notification/read': '读取通知',
+  'coco#wiki_notification/update': '更新通知',
+  'coco#wiki_notification/delete': '删除通知',
+  'coco#wiki_notification/search': '搜索通知',
 
   // 🧭 其他
   cancel_session: '取消会话'

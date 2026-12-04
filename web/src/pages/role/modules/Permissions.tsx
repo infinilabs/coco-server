@@ -1,4 +1,4 @@
-import { Checkbox, Collapse, Spin, Table } from 'antd';
+import { Checkbox, Collapse, Input, Spin, Table } from 'antd';
 import type { Key } from 'react';
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -20,12 +20,96 @@ type FeatureItem = {
   action: string;
 };
 
+// 业务域分组：后端权限按 category（coco/generic/mcp）粒度过粗，一个折叠面板塞几十个
+// resource。这里按业务域重新归类，把面板拆细，便于查找与授权。数组顺序即渲染顺序。
+const RESOURCE_GROUPS: Array<{ key: string; resources: string[] }> = [
+  {
+    key: 'content',
+    resources: ['document', 'attachment', 'datasource', 'connector', 'integration']
+  },
+  {
+    key: 'ai',
+    resources: ['session', 'assistant', 'cancel_session', 'model_provider', 'search']
+  },
+  {
+    key: 'connect',
+    resources: [
+      'gateway_instance',
+      'mcp_server',
+      'endpoint',
+      'skill',
+      'memory',
+      'rsa',
+      'store:extensions',
+      'clashx:proxy'
+    ]
+  },
+  {
+    key: 'wiki',
+    resources: [
+      'wiki_workspace',
+      'wiki_kb',
+      'wiki_article',
+      'wiki_bookmark',
+      'wiki_comment',
+      'wiki_entity',
+      'wiki_governance',
+      'wiki_like',
+      'wiki_notification',
+      'entity:card',
+      'entity:label'
+    ]
+  },
+  {
+    key: 'system',
+    resources: ['system', 'license', 'pipeline']
+  },
+  {
+    key: 'security',
+    resources: [
+      'security:role',
+      'security:user',
+      'security:permission',
+      'security:principal',
+      'security:auth:api-token',
+      'security:team',
+      'sharing'
+    ]
+  },
+  {
+    key: 'ops',
+    resources: [
+      'system:config',
+      'system:queue',
+      'system:stats',
+      'system:task',
+      'system:pipeline',
+      'system:files',
+      'system:elasticsearch',
+      'system:debug'
+    ]
+  }
+];
+
+// resource -> 业务域 key 反向索引，O(1) 判定是否已归类
+const RESOURCE_TO_GROUP: Record<string, string> = RESOURCE_GROUPS.reduce((acc, g) => {
+  g.resources.forEach(r => {
+    acc[r] = g.key;
+  });
+  return acc;
+}, {} as Record<string, string>);
+
+// 未归类的 resource 兜底域（后端新增 resource 而未在映射里补时，避免权限丢失）
+const UNGROUPED_KEY = 'other';
+
 export default function Permissions(props: PermissionsProps) {
   const { value = {}, onChange, filters } = props;
   const { feature: filterFeatures } = filters || {};
   const { feature = [] } = value;
   const [loading, setLoading] = useState(false);
   const [features, setFeatures] = useState<FeatureItem[]>([]);
+  const [searchText, setSearchText] = useState('');
+  const [onlyChecked, setOnlyChecked] = useState(false);
   const { t } = useTranslation();
 
   // eslint-disable-next-line @typescript-eslint/no-shadow
@@ -104,45 +188,82 @@ export default function Permissions(props: PermissionsProps) {
   };
 
   // eslint-disable-next-line @typescript-eslint/no-shadow
-  const buildTreeData = (features: FeatureItem[], filters?: string[]) => {
+  const buildTreeData = (
+    features: FeatureItem[],
+    filters?: string[],
+    searchText?: string,
+    onlyChecked?: boolean,
+    checked: string[] = []
+  ) => {
+    const kw = (searchText || '').trim().toLowerCase();
+
+    // 一个 operation 是否命中搜索：资源文案 / 权限文案 / 原始 key 任一包含关键词
+    const matchSearch = (op: FeatureItem) => {
+      if (!kw) return true;
+      const resourceLabel = t(`permission.${op.resource}`).toLowerCase();
+      const actionLabel = t(`permission.${op.id}`).toLowerCase();
+      return (
+        resourceLabel.includes(kw) ||
+        actionLabel.includes(kw) ||
+        op.resource.toLowerCase().includes(kw) ||
+        op.id.toLowerCase().includes(kw)
+      );
+    };
+
+    // 先按 filters（编辑角色时只显示当前 feature 里的 id）
+    const filtered = features.filter(item => {
+      if (!item.resource) return false;
+      if (Array.isArray(filters) && filters.length > 0) {
+        return filters.includes(item.id);
+      }
+      return true;
+    });
+
+    // 把一组 operation 应用「搜索 + 仅看已选」过滤
+    const toRows = (ops: FeatureItem[]) => {
+      let list = ops.filter(matchSearch);
+      if (onlyChecked) {
+        list = list.filter(o => checked.includes(o.id));
+      }
+      return list;
+    };
+
     const treeData: Array<{ key: string; data: Array<{ object: string; operations: FeatureItem[] }> }> = [];
-    features
-      .filter(item => {
-        if (!item.category) return false;
-        if (Array.isArray(filters) && filters.length > 0) {
-          return filters.includes(item.id);
-        }
-        return true;
-      })
-      .forEach(item => {
-        // 新格式按 category → resource 分组
-        const root = item.category;
-        const subRoot = item.resource;
-        // eslint-disable-next-line @typescript-eslint/no-shadow
-        const index = treeData.findIndex(t => t.key === root);
-        if (index === -1) {
-          treeData.push({
-            key: root,
-            data: [
-              {
-                object: subRoot,
-                operations: [item]
-              }
-            ]
-          });
-        } else {
-          // eslint-disable-next-line @typescript-eslint/no-shadow
-          const subIndex = treeData[index].data.findIndex(t => t.object === subRoot);
-          if (subIndex === -1) {
-            treeData[index].data.push({
-              object: subRoot,
-              operations: [item]
-            });
-          } else {
-            treeData[index].data[subIndex].operations.push(item);
-          }
+
+    RESOURCE_GROUPS.forEach(group => {
+      const data: Array<{ object: string; operations: FeatureItem[] }> = [];
+      group.resources.forEach(resource => {
+        const ops = toRows(filtered.filter(f => f.resource === resource));
+        if (ops.length > 0) {
+          data.push({ object: resource, operations: ops });
         }
       });
+      if (data.length > 0) {
+        treeData.push({ key: group.key, data });
+      }
+    });
+
+    // 未归类的 resource 兜底到「其他」域
+    const groupedResources = new Set(Object.keys(RESOURCE_TO_GROUP));
+    const ungrouped = filtered.filter(f => !groupedResources.has(f.resource));
+    if (ungrouped.length > 0) {
+      const byResource: Record<string, FeatureItem[]> = {};
+      ungrouped.forEach(f => {
+        byResource[f.resource] = byResource[f.resource] || [];
+        byResource[f.resource].push(f);
+      });
+      const data: Array<{ object: string; operations: FeatureItem[] }> = [];
+      Object.keys(byResource).forEach(resource => {
+        const ops = toRows(byResource[resource]);
+        if (ops.length > 0) {
+          data.push({ object: resource, operations: ops });
+        }
+      });
+      if (data.length > 0) {
+        treeData.push({ key: UNGROUPED_KEY, data });
+      }
+    }
+
     return treeData;
   };
 
@@ -193,8 +314,9 @@ export default function Permissions(props: PermissionsProps) {
   }, []);
 
   const treeData = useMemo(() => {
-    return buildTreeData(features, filterFeatures);
-  }, [features, filterFeatures]);
+    return buildTreeData(features, filterFeatures, searchText, onlyChecked, feature);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [features, filterFeatures, searchText, onlyChecked, feature, t]);
 
   const items = useMemo(() => {
     return treeData.map(item => {
@@ -267,7 +389,7 @@ export default function Permissions(props: PermissionsProps) {
       );
       return {
         key: item.key,
-        label: <div className={styles.header}>{t(`page.role.labels.${item.key}`)}</div>,
+        label: <div className={styles.header}>{t(`page.role.groups.${item.key}`)}</div>,
         extra: renderCount(item, feature),
         children: featureComponent
       };
@@ -280,11 +402,20 @@ export default function Permissions(props: PermissionsProps) {
   }
 
   return (
-    <Collapse
-      accordion
-      className={styles.permissions}
-      items={items}
-      size='small'
-    />
+    <div>
+      <div className={styles.toolbar}>
+        <Input.Search
+          allowClear
+          placeholder={t('page.role.searchPlaceholder')}
+          value={searchText}
+          onChange={e => setSearchText(e.target.value)}
+          className={styles.search}
+        />
+        <Checkbox checked={onlyChecked} onChange={e => setOnlyChecked(e.target.checked)}>
+          {t('page.role.onlyChecked')}
+        </Checkbox>
+      </div>
+      <Collapse accordion className={styles.permissions} items={items} size='small' />
+    </div>
   );
 }

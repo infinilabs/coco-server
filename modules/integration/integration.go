@@ -5,14 +5,22 @@
 package integration
 
 import (
+	"net/http"
+	"sync"
+
+	log "github.com/cihub/seelog"
 	"infini.sh/coco/core"
 	httprouter "infini.sh/framework/core/api/router"
 	"infini.sh/framework/core/elastic"
 	"infini.sh/framework/core/orm"
 	"infini.sh/framework/core/util"
-	"net/http"
-	"sync"
 )
+
+// isBuiltInIntegration reports whether the integration id is reserved for the
+// app's own search page.
+func isBuiltInIntegration(id string) bool {
+	return core.IsBuiltInIntegration(id)
+}
 
 func (h *APIHandler) create(w http.ResponseWriter, req *http.Request, ps httprouter.Params) {
 
@@ -23,6 +31,10 @@ func (h *APIHandler) create(w http.ResponseWriter, req *http.Request, ps httprou
 	err := h.DecodeJSON(req, obj)
 	if err != nil {
 		h.WriteError(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if isBuiltInIntegration(obj.ID) {
+		h.WriteError(w, "integration id is reserved for the built-in search integration", http.StatusBadRequest)
 		return
 	}
 	err = orm.Create(ctx, obj)
@@ -68,6 +80,15 @@ func (h *APIHandler) update(w http.ResponseWriter, req *http.Request, ps httprou
 		h.WriteError(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	// the built-in integration stays editable (its payload is the in-app
+	// search's config surface), but disabling it would take the app's own
+	// search page down — reject that one field
+	if isBuiltInIntegration(id) {
+		if enabled, ok := delta["enabled"].(bool); ok && !enabled {
+			h.WriteError(w, "the built-in search integration cannot be disabled", http.StatusBadRequest)
+			return
+		}
+	}
 	ctx.Set(orm.SharingEnabled, true)
 	ctx.Set(orm.SharingResourceType, "integration")
 	ctx.Refresh = orm.WaitForRefresh
@@ -90,6 +111,11 @@ func (h *APIHandler) update(w http.ResponseWriter, req *http.Request, ps httprou
 func (h *APIHandler) delete(w http.ResponseWriter, req *http.Request, ps httprouter.Params) {
 	id := ps.MustGetParameter("id")
 
+	if isBuiltInIntegration(id) {
+		h.WriteError(w, "the built-in search integration cannot be deleted", http.StatusBadRequest)
+		return
+	}
+
 	obj := core.Integration{}
 	obj.ID = id
 	ctx := orm.NewContextWithParent(req.Context())
@@ -101,7 +127,7 @@ func (h *APIHandler) delete(w http.ResponseWriter, req *http.Request, ps httprou
 		return
 	}
 	// remove related origins check
-	integrationOrigins.Delete(obj.ID)
+	integrationOrigins.Delete(id)
 
 	h.WriteDeletedOKJSON(w, id)
 }
@@ -138,18 +164,10 @@ func (h *APIHandler) search(w http.ResponseWriter, req *http.Request, ps httprou
 
 		// NOTICE: i don't think we should modify anything when do search!
 
-		//for _, hit := range searchRes.Hits.Hits {
-		//	if token, ok := hit.Source["token"].(string); ok && token != "" {
-		//		tokenObj, err := security.GetToken(token)
-		//		if tokenObj == nil && err == nil {
-		//			// token is not found in the kv, here we set it as expired
-		//			hit.Source["token_expire_in"] = time.Time{}.Unix()
-		//		}
-		//		if tokenObj != nil {
-		//			hit.Source["token_expire_in"] = tokenObj.ExpireIn
-		//		}
-		//	}
-		//}
+		// the built-in search integration is app infrastructure, not a
+		// manageable item — keep it out of every management list (the direct
+		// GET /integration/:id the search page uses is unaffected)
+		core.StripBuiltInIntegration(&searchRes)
 
 	}
 
@@ -198,4 +216,69 @@ func stringArrayToMap(arr []string) map[string]struct{} {
 		ret[v] = struct{}{}
 	}
 	return ret
+}
+
+// RemoveDatasourceFromIntegrations strips a deleted datasource ID from every
+// integration's search-module datasource whitelist. A dangling ID left here
+// makes BuildDatasourceFilter resolve the search scope to an empty
+// intersection and silently empties the document search route, so datasource
+// deletion must reconcile these back-references.
+func RemoveDatasourceFromIntegrations(datasourceID string) {
+	if datasourceID == "" {
+		return
+	}
+
+	ctx := orm.NewContext()
+	ctx.DirectAccess()
+	orm.WithModel(ctx, &core.Integration{})
+
+	integrations := []core.Integration{}
+	// SearchV2WithResultItemMapper returns (error, *orm.SimpleResult) — the
+	// error is the FIRST value; the second is the parsed result payload, not
+	// an error. Reversing them made the scan "fail" on every successful call.
+	if err, _ := elastic.SearchV2WithResultItemMapper(ctx, &integrations, orm.NewQuery().Size(1000), nil); err != nil {
+		log.Warnf("integration: failed to scan integrations while removing datasource [%s]: %v", datasourceID, err)
+		return
+	}
+
+	for _, it := range integrations {
+		ds := it.EnabledModule.Search.Datasource
+		if len(ds) == 0 {
+			continue
+		}
+
+		filtered := make([]string, 0, len(ds))
+		changed := false
+		for _, id := range ds {
+			if id == datasourceID {
+				changed = true
+				continue
+			}
+			filtered = append(filtered, id)
+		}
+		if !changed {
+			continue
+		}
+
+		obj := core.Integration{}
+		obj.ID = it.ID
+
+		updCtx := orm.NewContext()
+		updCtx.DirectAccess()
+		orm.WithModel(updCtx, &core.Integration{})
+		updCtx.Refresh = orm.WaitForRefresh
+
+		delta := util.MapStr{
+			"enabled_module": util.MapStr{
+				"search": util.MapStr{
+					"datasource": filtered,
+				},
+			},
+		}
+		if err := orm.UpdatePartialFields(updCtx, &obj, delta); err != nil {
+			log.Warnf("integration: failed to clean datasource [%s] from integration [%s]: %v", datasourceID, it.ID, err)
+			continue
+		}
+		log.Infof("integration: removed deleted datasource [%s] from integration [%s] search whitelist", datasourceID, it.ID)
+	}
 }
